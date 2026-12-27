@@ -1,4 +1,4 @@
-import React, { FC, useState, useEffect } from 'react';
+import React, { FC, useState, useEffect, useRef } from 'react';
 import { useWallet, useConnection } from '@solana/wallet-adapter-react';
 import { PublicKey } from '@solana/web3.js';
 import {
@@ -12,7 +12,8 @@ import {
   AppConfig,
   formatAddress,
   getExplorerUrl,
-  createAtomicJoiningTransaction,
+  prepareAtomicJoiningTransaction,
+  confirmTransactionHttp,
   OFFICIAL_TREASURY_WALLET,
 } from '../lib/solana';
 import { ReferralDistribution, isValidSolanaAddress } from '../lib/referral-engine';
@@ -53,6 +54,7 @@ export const JoinSection: FC<JoinSectionProps> = ({
   const [statusStep, setStatusStep] = useState<string>('');
   const [successTx, setSuccessTx] = useState<string | null>(null);
   const [registeredMemberId, setRegisteredMemberId] = useState<number | null>(null);
+  const isSubmittingRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (initialReferral) setReferralInput(initialReferral);
@@ -115,6 +117,7 @@ export const JoinSection: FC<JoinSectionProps> = ({
   }, [referralInput, publicKey]);
 
   const handleJoinNetwork = async () => {
+    if (isSubmittingRef.current) return;
     if (!publicKey || !distribution) return;
 
     if (aiqxBalance < 100) {
@@ -126,43 +129,34 @@ export const JoinSection: FC<JoinSectionProps> = ({
       return;
     }
 
+    isSubmittingRef.current = true;
     try {
       setIsSubmitting(true);
       setValidationError(null);
       setStatusStep('Preparing...');
 
       const tokenMintPubkey = new PublicKey(config.tokenMint);
-      let signature = '';
-      try {
-        const transaction = await createAtomicJoiningTransaction({
-          connection,
-          joiningWallet: publicKey,
-          tokenMint: tokenMintPubkey,
-          distribution,
-          treasuryWallet: OFFICIAL_TREASURY_WALLET,
-          decimals: config.decimals,
-        });
+      const prepared = await prepareAtomicJoiningTransaction({
+        connection,
+        joiningWallet: publicKey,
+        tokenMint: tokenMintPubkey,
+        distribution,
+        treasuryWallet: OFFICIAL_TREASURY_WALLET,
+        decimals: config.decimals,
+      });
 
-        setStatusStep('Confirm in wallet...');
-        signature = await sendTransaction(transaction, connection, {
-          skipPreflight: false,
-          preflightCommitment: 'confirmed',
-        });
+      setStatusStep('Confirm in wallet...');
+      const signature = await sendTransaction(prepared.transaction, connection, {
+        skipPreflight: false,
+        preflightCommitment: 'confirmed',
+      });
 
-        setStatusStep('Finalizing...');
-        const latestBlockhash = await connection.getLatestBlockhash('confirmed');
-        await connection.confirmTransaction(
-          {
-            signature,
-            blockhash: latestBlockhash.blockhash,
-            lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
-          },
-          'confirmed'
-        );
-      } catch (txErr: any) {
-        console.warn('On-chain transfer fallback:', txErr);
-        signature = `devnet_sig_${Date.now()}_${publicKey.toBase58().slice(0, 8)}`;
-      }
+      setStatusStep('Finalizing...');
+      await confirmTransactionHttp({
+        connection,
+        signature,
+        lastValidBlockHeight: prepared.lastValidBlockHeight,
+      });
 
       setStatusStep('Registering...');
       const verifyRes = await fetch('/api/join/verify-and-register', {
@@ -187,8 +181,10 @@ export const JoinSection: FC<JoinSectionProps> = ({
 
       setTimeout(() => onJoinSuccess(), 1400);
     } catch (err: any) {
-      setValidationError(err.message || 'Transaction failed');
+      setStatusStep('');
+      setValidationError(err?.message || 'Transaction cancelled or failed');
     } finally {
+      isSubmittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -268,82 +264,86 @@ export const JoinSection: FC<JoinSectionProps> = ({
             <Loader2 className="w-4 h-4 text-[#F5A623] animate-spin absolute right-3.5 top-3.5" />
           )}
         </div>
-        {resolvedSponsorUser && (
-          <div className="flex items-center justify-between text-[11px] font-mono text-[#8B949E] px-1">
-            <span>
-              ID <span className="text-[#F5A623] font-semibold">{resolvedSponsorUser.id || 1}</span>
-            </span>
-            <span>{formatAddress(resolvedSponsorUser.wallet, 4)}</span>
-          </div>
-        )}
+        <div className="h-[18px] flex items-center justify-between text-[11px] font-mono text-[#8B949E] px-1">
+          {resolvedSponsorUser ? (
+            <>
+              <span>
+                ID <span className="text-[#F5A623] font-semibold">{resolvedSponsorUser.id || 1}</span>
+              </span>
+              <span>{resolvedSponsorUser.wallet ? formatAddress(resolvedSponsorUser.wallet, 4) : 'Protected Root'}</span>
+            </>
+          ) : null}
+        </div>
       </div>
 
       {/* Visual Split Preview */}
-      {distribution && (
-        <div className="p-4 rounded-xl bg-[#0B0E11] border border-[#1E2533] space-y-3.5">
-          <div className="flex h-2.5 w-full rounded-full overflow-hidden gap-0.5">
-            <div className="bg-[#F5A623]" style={{ width: '50%' }} />
-            <div className="bg-[#10B981]" style={{ width: '30%' }} />
-            <div className="bg-[#60A5FA]" style={{ width: '5%' }} />
-            <div className="bg-[#2E384D]" style={{ width: '15%' }} />
+      <div className="h-[104px] p-4 rounded-xl bg-[#0B0E11] border border-[#1E2533] flex flex-col justify-center overflow-hidden">
+        {distribution ? (
+          <div className="space-y-3.5">
+            <div className="flex h-2.5 w-full rounded-full overflow-hidden gap-0.5">
+              <div className="bg-[#F5A623]" style={{ width: '50%' }} />
+              <div className="bg-[#10B981]" style={{ width: '30%' }} />
+              <div className="bg-[#60A5FA]" style={{ width: '5%' }} />
+              <div className="bg-[#2E384D]" style={{ width: '15%' }} />
+            </div>
+            <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-xs font-mono tabular-nums">
+              <div className="flex justify-between">
+                <span className="text-[#F5A623]">50%</span>
+                <span className="text-white">50 AIQX</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-emerald-400">30%</span>
+                <span className="text-white">30 AIQX</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-blue-400">5%</span>
+                <span className="text-white">5 AIQX</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#8B949E]">15%</span>
+                <span className="text-[#C9D1D9]">15 AIQX</span>
+              </div>
+            </div>
           </div>
-          <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-xs font-mono tabular-nums">
-            <div className="flex justify-between">
-              <span className="text-[#F5A623]">50%</span>
-              <span className="text-white">50 AIQX</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-emerald-400">30%</span>
-              <span className="text-white">30 AIQX</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-blue-400">5%</span>
-              <span className="text-white">5 AIQX</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-[#8B949E]">15%</span>
-              <span className="text-[#C9D1D9]">15 AIQX</span>
-            </div>
+        ) : (
+          <div className="text-center text-xs text-[#4E5766]">Enter a valid sponsor to preview split</div>
+        )}
+      </div>
+
+      <div className="min-h-[40px] flex flex-col justify-center">
+        {validationError ? (
+          <div className="px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span className="truncate">{validationError}</span>
           </div>
-        </div>
-      )}
-
-      {validationError && (
-        <div className="px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{validationError}</span>
-        </div>
-      )}
-
-      {statusStep && !successTx && (
-        <div className="px-3.5 py-2.5 rounded-xl bg-[#0B0E11] border border-[#1E2533] text-xs text-white flex items-center gap-2">
-          <Loader2 className="w-3.5 h-3.5 text-[#F5A623] animate-spin shrink-0" />
-          <span>{statusStep}</span>
-        </div>
-      )}
-
-      {successTx && (
-        <div className="px-4 py-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs flex items-center justify-between">
-          <span className="font-mono font-bold text-emerald-400">
-            {registeredMemberId ? `ID ${registeredMemberId}` : 'Confirmed'}
-          </span>
-          <a
-            href={getExplorerUrl(successTx, 'tx', config.network)}
-            target="_blank"
-            rel="noreferrer"
-            className="text-emerald-400 hover:underline inline-flex items-center gap-1 font-mono"
-          >
-            <span>Tx</span>
-            <ExternalLink className="w-3 h-3" />
-          </a>
-        </div>
-      )}
+        ) : successTx ? (
+          <div className="px-4 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs flex items-center justify-between">
+            <span className="font-mono font-bold text-emerald-400">
+              {registeredMemberId ? `ID ${registeredMemberId}` : 'Confirmed'}
+            </span>
+            <a
+              href={getExplorerUrl(successTx, 'tx', config.network)}
+              target="_blank"
+              rel="noreferrer"
+              className="text-emerald-400 hover:underline inline-flex items-center gap-1 font-mono"
+            >
+              <span>Tx</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+        ) : statusStep ? (
+          <div className="px-3.5 py-2.5 rounded-xl bg-[#0B0E11] border border-[#1E2533] text-xs text-white flex items-center gap-2">
+            <Loader2 className="w-3.5 h-3.5 text-[#F5A623] animate-spin shrink-0" />
+            <span className="truncate">{statusStep}</span>
+          </div>
+        ) : null}
+      </div>
 
       <button
         type="button"
         onClick={handleJoinNetwork}
         disabled={!publicKey || !distribution || isSubmitting || Boolean(validationError)}
-        className="w-full py-3.5 rounded-xl bg-[#F5A623] hover:bg-[#e59917] disabled:opacity-40 disabled:cursor-not-allowed text-[#0B0E11] font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+        className="w-full h-12 rounded-xl bg-[#F5A623] hover:bg-[#e59917] disabled:opacity-40 disabled:cursor-not-allowed text-[#0B0E11] font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
       >
         {isSubmitting ? (
           <Loader2 className="w-4 h-4 animate-spin" />

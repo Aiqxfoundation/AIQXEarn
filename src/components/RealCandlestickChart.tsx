@@ -401,9 +401,9 @@ export const RealCandlestickChart: FC<RealCandlestickChartProps> = ({
 
   return (
     <div className="h-full rounded-xl bg-[#11161E] border border-[#1E2533] overflow-hidden flex flex-col">
-      {/* Toolbar */}
-      <div className="px-3.5 py-2.5 border-b border-[#1E2533] flex items-center justify-between gap-2.5 flex-wrap">
-        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+      {/* Toolbar (strict single-height row) */}
+      <div className="h-[48px] px-3.5 border-b border-[#1E2533] flex items-center justify-between gap-2.5 overflow-x-auto">
+        <div className="flex items-center gap-2 min-w-0 shrink-0">
           {/* Timeframes */}
           <div className="inline-flex items-center rounded-lg bg-[#0B0E11] p-0.5 border border-[#1E2533] shrink-0">
             {(['1m', '5m', '15m', '1h', '4h', '1D', '1W'] as const).map((tf) => (
@@ -411,9 +411,9 @@ export const RealCandlestickChart: FC<RealCandlestickChartProps> = ({
                 key={tf}
                 type="button"
                 onClick={() => setSelectedTimeframe(tf)}
-                className={`px-2 py-1 rounded-md text-xs font-mono tabular-nums whitespace-nowrap transition-colors cursor-pointer ${
+                className={`min-w-[36px] text-center px-2 py-1 rounded-md text-xs font-mono font-semibold tabular-nums whitespace-nowrap transition-colors cursor-pointer ${
                   selectedTimeframe === tf
-                    ? 'bg-[#1D2533] text-[#F5A623] font-semibold'
+                    ? 'bg-[#1D2533] text-[#F5A623]'
                     : 'text-[#8B949E] hover:text-white'
                 }`}
               >
@@ -427,9 +427,9 @@ export const RealCandlestickChart: FC<RealCandlestickChartProps> = ({
             <button
               type="button"
               onClick={() => setChartMode('line')}
-              className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+              className={`min-w-[60px] text-center px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                 chartMode === 'line'
-                  ? 'bg-[#1D2533] text-white font-semibold'
+                  ? 'bg-[#1D2533] text-white'
                   : 'text-[#8B949E] hover:text-white'
               }`}
             >
@@ -438,9 +438,9 @@ export const RealCandlestickChart: FC<RealCandlestickChartProps> = ({
             <button
               type="button"
               onClick={() => setChartMode('candle')}
-              className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+              className={`min-w-[60px] text-center px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                 chartMode === 'candle'
-                  ? 'bg-[#1D2533] text-[#F5A623] font-semibold'
+                  ? 'bg-[#1D2533] text-[#F5A623]'
                   : 'text-[#8B949E] hover:text-white'
               }`}
             >
@@ -450,9 +450,9 @@ export const RealCandlestickChart: FC<RealCandlestickChartProps> = ({
         </div>
       </div>
 
-      {/* Live OHLCV Readout Strip */}
-      <div className="px-4 py-2 border-b border-[#1E2533]/80 bg-[#0D1117] text-[11px] font-mono tabular-nums text-[#8B949E] flex items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 min-w-0">
+      {/* Live OHLCV Readout Strip (strict fixed single-line height) */}
+      <div className="h-9 px-4 border-b border-[#1E2533]/80 bg-[#0D1117] text-[11px] font-mono tabular-nums text-[#8B949E] flex items-center justify-between gap-3 overflow-x-auto whitespace-nowrap">
+        <div className="flex items-center gap-x-3.5 min-w-0">
           {activeCandle ? (
             <>
               {chartMode === 'candle' ? (
@@ -500,7 +500,7 @@ export const RealCandlestickChart: FC<RealCandlestickChartProps> = ({
       </div>
 
       {/* Interactive Chart Canvas */}
-      <div className="relative flex-1 w-full bg-[#0B0E11] min-h-[360px] lg:min-h-[440px] overflow-hidden">
+      <div className="relative flex-1 w-full bg-[#0B0E11] h-[420px] lg:h-auto lg:min-h-0 overflow-hidden">
         <div
           ref={chartContainerRef}
           className="absolute inset-0 w-full h-full"

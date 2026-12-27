@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { GROWTH_TIERS } from './tiers';
-import { OFFICIAL_TREASURY_WALLET, GENESIS_ROOT_WALLET } from './referral-engine';
+import { OFFICIAL_TREASURY_WALLET } from './referral-engine';
 import { OFFICIAL_AIQX_MINT, VERIFIED_POOL_ADDRESS } from './marketData';
 
 // Brand Palette (Obsidian & Gold)
@@ -1390,7 +1390,7 @@ export function buildGuideBookPdf(): jsPDF {
     ['AIQX SPL TOKEN MINT', OFFICIAL_AIQX_MINT, 'Solana Mainnet · 6 decimals · 4,500,000 supply'],
     ['VERIFIED RAYDIUM POOL', VERIFIED_POOL_ADDRESS, 'AIQX / SOL live liquidity pool'],
     ['OFFICIAL TREASURY WALLET', OFFICIAL_TREASURY_WALLET, 'Receives 10% on tier renewals ONLY (0% on joining)'],
-    ['GENESIS ROOT (ID #1)', GENESIS_ROOT_WALLET, 'Network root sponsor anchor'],
+    ['GENESIS ROOT (ID #1)', 'Protected Owner (ID #1)', 'Network root sponsor anchor (address hidden)'],
   ];
 
   addresses.forEach(([label, addr, note]) => {

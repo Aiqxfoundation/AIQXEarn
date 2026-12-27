@@ -1,4 +1,4 @@
-import React, { FC, useState, useEffect } from 'react';
+import React, { FC, useState, useEffect, useRef } from 'react';
 import {
   Layers,
   Repeat,
@@ -17,12 +17,19 @@ import {
   Info,
   Sparkles,
 } from 'lucide-react';
+import { useWallet, useConnection } from '@solana/wallet-adapter-react';
+import { PublicKey } from '@solana/web3.js';
 import {
   MatrixLevelConfig,
   OFFICIAL_TREASURY_WALLET,
 } from '../../lib/referral-engine';
 import { SlotOccupant, SlotCardData } from './AiqxSlotCard';
-import { getExplorerUrl } from '../../lib/solana';
+import {
+  getExplorerUrl,
+  OFFICIAL_AIQX_MINT,
+  prepareAtomicSlotRecycleTransaction,
+  confirmTransactionHttp,
+} from '../../lib/solana';
 
 interface AiqxSlotModalProps {
   levelConfig: MatrixLevelConfig;
@@ -47,6 +54,8 @@ export const AiqxSlotModal: FC<AiqxSlotModalProps> = ({
   onActivate,
   connected,
 }) => {
+  const { publicKey, sendTransaction } = useWallet();
+  const { connection } = useConnection();
   const [loading, setLoading] = useState(false);
   const [slotData, setSlotData] = useState<SlotCardData | null>(null);
   const [selectedCycle, setSelectedCycle] = useState<number>(1);
@@ -58,6 +67,7 @@ export const AiqxSlotModal: FC<AiqxSlotModalProps> = ({
   const [isRecycling, setIsRecycling] = useState(false);
   const [recycleResult, setRecycleResult] = useState<any | null>(null);
   const [recycleError, setRecycleError] = useState<string | null>(null);
+  const isRecyclingRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -103,17 +113,59 @@ export const AiqxSlotModal: FC<AiqxSlotModalProps> = ({
   }, [isOpen, levelConfig.level, userWallet, userId]);
 
   const handleTriggerRecycle = async () => {
+    if (isRecyclingRef.current) return;
+    if (!connected || !publicKey) {
+      setRecycleError('Connect the member wallet first to sign the 100 AIQX recycling transaction.');
+      return;
+    }
+    if (userWallet && publicKey.toBase58() !== userWallet) {
+      setRecycleError('Connected wallet does not match this slot owner.');
+      return;
+    }
+
+    isRecyclingRef.current = true;
     try {
       setIsRecycling(true);
       setRecycleError(null);
       setRecycleResult(null);
 
-      const targetIdentifier = userWallet || String(userId);
+      const walletAddress = publicKey.toBase58();
+
+      // 1. Fetch exact recycling split preview
+      const previewRes = await fetch(
+        `/api/matrix/recycle-preview?wallet=${encodeURIComponent(walletAddress)}&level=${levelConfig.level}`
+      );
+      const previewData = await previewRes.json().catch(() => null);
+      if (!previewRes.ok || !previewData?.success || !previewData?.distribution) {
+        setRecycleError(previewData?.error || 'Could not load slot recycling distribution.');
+        return;
+      }
+
+      // 2. Build, sign & confirm atomic 100 AIQX SPL recycling transaction via HTTP polling
+      const prepared = await prepareAtomicSlotRecycleTransaction({
+        connection,
+        payerWallet: publicKey,
+        tokenMint: new PublicKey(OFFICIAL_AIQX_MINT),
+        distribution: previewData.distribution,
+      });
+
+      const signature = await sendTransaction(prepared.transaction, connection, {
+        skipPreflight: false,
+        preflightCommitment: 'confirmed',
+      });
+      await confirmTransactionHttp({
+        connection,
+        signature,
+        lastValidBlockHeight: prepared.lastValidBlockHeight,
+      });
+
+      // 3. Submit confirmed signature to strict backend verifier
       const res = await fetch('/api/matrix/recycle-slot', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          wallet: targetIdentifier,
+          signature,
+          wallet: walletAddress,
           level: levelConfig.level,
         }),
       });
@@ -121,20 +173,20 @@ export const AiqxSlotModal: FC<AiqxSlotModalProps> = ({
       const data = await res.json();
       if (data.success) {
         setRecycleResult(data);
-        // Refresh slot detail
-        const query = userWallet ? `wallet=${userWallet}` : `id=${userId}`;
+        const query = `wallet=${encodeURIComponent(walletAddress)}`;
         const slotRes = await fetch(`/api/matrix/slot-detail?${query}&level=${levelConfig.level}`);
-        const slotData = await slotRes.json();
-        if (slotData.success && slotData.slot) {
-          setSlotData(slotData.slot);
-          setSelectedCycle(slotData.slot.currentCycle || 1);
+        const freshSlotData = await slotRes.json();
+        if (freshSlotData.success && freshSlotData.slot) {
+          setSlotData(freshSlotData.slot);
+          setSelectedCycle(freshSlotData.slot.currentCycle || 1);
         }
       } else {
-        setRecycleError(data.error || 'Slot recycling request failed.');
+        setRecycleError(data.error || 'Slot recycling verification failed.');
       }
     } catch (err: any) {
-      setRecycleError(err.message || 'Network error triggering slot recycling.');
+      setRecycleError(err?.message || 'Transaction cancelled or network error triggering slot recycling.');
     } finally {
+      isRecyclingRef.current = false;
       setIsRecycling(false);
     }
   };
@@ -147,11 +199,11 @@ export const AiqxSlotModal: FC<AiqxSlotModalProps> = ({
     setTimeout(() => setCopiedWallet(null), 2000);
   };
 
-  const completedCycles = slotData?.completedCycles || (isUnlocked ? 1 : 0);
-  const currentCycle = slotData?.currentCycle || completedCycles + 1;
-  const occupants = slotData?.occupants || [];
-  const partnersCount = slotData?.partnersCount || (isUnlocked ? 1 : 0);
-  const totalEarned = slotData?.totalEarned || (isUnlocked ? levelConfig.directReward : 0);
+  const completedCycles = slotData?.completedCycles ?? 0;
+  const currentCycle = slotData?.currentCycle ?? completedCycles + 1;
+  const occupants = slotData?.occupants ?? [];
+  const partnersCount = slotData?.partnersCount ?? 0;
+  const totalEarned = slotData?.totalEarned ?? 0;
 
   const getSpotColorClass = (type?: SlotOccupant['placementType']) => {
     switch (type) {

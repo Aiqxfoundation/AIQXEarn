@@ -9,9 +9,10 @@ import {
   Loader2,
   Repeat,
   ChevronDown,
+  ArrowLeft,
 } from 'lucide-react';
 import tiersWave from '../assets/images/aiqx_tiers_wave_1798226207406.jpg';
-import { AppConfig, formatAddress, getExplorerUrl } from '../lib/solana';
+import { AppConfig, formatAddress, getExplorerUrl, isLikelySolanaSignature } from '../lib/solana';
 import { UserRecord } from '../lib/referral-engine';
 import { GROWTH_TIERS, getGrowthTier } from '../lib/tiers';
 
@@ -193,6 +194,7 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
   selectedLevel,
   onActivateTier,
   onPreviewMemberId,
+  onBack,
   isActivating = false,
   isReadOnly = false,
 }) => {
@@ -325,8 +327,18 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
           />
 
           <div className="relative z-10 w-full h-full px-5 sm:px-8 py-5 flex flex-col justify-between">
-            {/* Top-left Status Text (unboxed, zero dots) */}
-            <div className="flex items-center gap-2 text-xs whitespace-nowrap">
+            {/* Top-left Back + Status Text (unboxed, zero dots) */}
+            <div className="flex items-center gap-2.5 text-xs whitespace-nowrap">
+              {onBack && (
+                <button
+                  type="button"
+                  onClick={onBack}
+                  aria-label="Back to Home"
+                  className="w-8 h-8 rounded-lg bg-[#0B0E11]/75 hover:bg-[#171D27] border border-[#1E2533] text-[#8B949E] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              )}
               <span className={isUnlocked ? 'font-semibold text-[#F5A623]' : 'font-medium text-[#7D8590]'}>
                 {isUnlocked ? 'Active' : 'Locked'}
               </span>
@@ -358,7 +370,7 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
                     onClick={() =>
                       onActivateTier({ level: activeTier.level, entryFee: activeTier.entryFee })
                     }
-                    className="h-10 px-4 sm:px-5 rounded-lg bg-[#F5A623] hover:bg-[#E59917] disabled:opacity-50 text-[#0B0E11] text-xs font-bold inline-flex items-center gap-1.5 transition-colors duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/70 focus-visible:ring-offset-2 focus-visible:ring-offset-[#0F131A]"
+                    className="h-10 min-w-[92px] sm:min-w-[164px] px-4 sm:px-5 rounded-lg bg-[#F5A623] hover:bg-[#E59917] disabled:opacity-50 text-[#0B0E11] text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/70 focus-visible:ring-offset-2 focus-visible:ring-offset-[#0F131A]"
                   >
                     {isActivating ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
@@ -388,24 +400,25 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
           </div>
         </div>
 
-        {/* Error Strip */}
-        {error && (
-          <div
-            role="alert"
-            className="px-5 sm:px-8 py-3 bg-[#1F1417] border-b border-[#3D2229] flex items-center justify-between text-xs text-rose-300"
-          >
-            <span>{error}</span>
-            <button
-              type="button"
-              onClick={fetchTierDetail}
-              className="font-semibold text-white hover:text-[#F5A623] transition-colors cursor-pointer"
+        <div className="relative">
+          {/* Error Strip (overlaid to prevent height shift) */}
+          {error && (
+            <div
+              role="alert"
+              className="absolute top-0 inset-x-0 z-20 px-5 sm:px-8 py-2.5 bg-[#1F1417]/95 backdrop-blur-sm border-b border-[#3D2229] flex items-center justify-between text-xs text-rose-300"
             >
-              Retry
-            </button>
-          </div>
-        )}
+              <span className="truncate pr-3">{error}</span>
+              <button
+                type="button"
+                onClick={fetchTierDetail}
+                className="font-semibold text-white hover:text-[#F5A623] transition-colors cursor-pointer shrink-0"
+              >
+                Retry
+              </button>
+            </div>
+          )}
 
-        {/* Band 2: Clean 3-Column Metric Hairline Strip (zero icons, pure typography) */}
+          {/* Band 2: Clean 3-Column Metric Hairline Strip (zero icons, pure typography) */}
         <div className="grid grid-cols-3 divide-x divide-[#1E2533] border-b border-[#1E2533] bg-[#0D1117]/60">
           <div className="px-4 sm:px-8 py-4">
             <div className="text-[11px] font-medium text-[#7D8590]">Team</div>
@@ -433,8 +446,8 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
         </div>
 
         {/* Band 3: Refined Position Grid (Zero dots, zero dashed clutter, uniform card proportions) */}
-        <div className="px-5 sm:px-8 py-7 sm:py-8 border-b border-[#1E2533] bg-[#0B0E11]/40">
-          <div className={`mx-auto ${getPositionMaxWidth(capacity)}`}>
+        <div className="px-5 sm:px-8 py-7 sm:py-8 min-h-[144px] flex items-center border-b border-[#1E2533] bg-[#0B0E11]/40">
+          <div className={`w-full mx-auto ${getPositionMaxWidth(capacity)}`}>
             <div className={`grid ${getPositionGridClass(capacity)} gap-2.5 sm:gap-3`}>
               {isInitialLoad
                 ? Array.from({ length: capacity }, (_, i) => (
@@ -508,24 +521,25 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
             </span>
           </div>
 
-          {isInitialLoad ? (
-            <div className="divide-y divide-[#1E2533]">
-              {[0, 1, 2].map((i) => (
-                <div key={i} className="h-12 px-5 sm:px-8 flex items-center justify-between">
-                  <div className="h-3 w-36 rounded bg-[#1A2130] animate-pulse" />
-                  <div className="h-3 w-14 rounded bg-[#1A2130] animate-pulse" />
-                </div>
-              ))}
-            </div>
-          ) : traceEvents.length === 0 ? (
-            <div className="py-12 px-5 text-center text-xs text-[#7D8590]">
-              No member activity recorded for this tier yet.
-            </div>
-          ) : (
-            <div className="divide-y divide-[#1E2533]">
+          <div className="h-[300px] overflow-y-auto">
+            {isInitialLoad ? (
+              <div className="divide-y divide-[#1E2533]">
+                {[0, 1, 2].map((i) => (
+                  <div key={i} className="h-12 px-5 sm:px-8 flex items-center justify-between">
+                    <div className="h-3 w-36 rounded bg-[#1A2130] animate-pulse" />
+                    <div className="h-3 w-14 rounded bg-[#1A2130] animate-pulse" />
+                  </div>
+                ))}
+              </div>
+            ) : traceEvents.length === 0 ? (
+              <div className="h-full flex items-center justify-center px-5 text-center text-xs text-[#7D8590]">
+                No member activity recorded for this tier yet.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#1E2533]">
               {traceEvents.map((ev) => {
                 const isOpen = expandedTraceId === ev.id;
-                const hasTx = Boolean(ev.txSignature && !ev.txSignature.startsWith('tx_spl_onchain'));
+                const hasTx = isLikelySolanaSignature(ev.txSignature);
                 const totalDenom = Math.max(ev.totalAmount, 1);
 
                 return (
@@ -670,7 +684,7 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
                             <button
                               type="button"
                               onClick={() => handleCopy(ev.sourceWallet)}
-                              className="inline-flex items-center gap-1 hover:text-white transition-colors cursor-pointer"
+                              className="inline-flex items-center gap-1 min-w-[66px] whitespace-nowrap hover:text-white transition-colors cursor-pointer"
                             >
                               {copiedWallet === ev.sourceWallet ? (
                                 <>
@@ -714,8 +728,10 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
                   </div>
                 );
               })}
-            </div>
-          )}
+              </div>
+            )}
+          </div>
+        </div>
         </div>
       </section>
     </div>

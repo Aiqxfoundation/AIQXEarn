@@ -7,9 +7,15 @@ import {
   SystemPoolBreakdown,
   ContributionRecord,
   OFFICIAL_TREASURY_WALLET,
-  GENESIS_ROOT_WALLET,
   MATRIX_LEVELS_CONFIG,
 } from '../lib/referral-engine';
+import {
+  OWNER_ROOT_ID,
+  OWNER_ROOT_WALLET,
+  ALL_OWNER_LEVELS,
+  isOwnerWallet,
+  enforceOwnerLevels,
+} from './owner';
 
 export interface SystemPoolRecord {
   id: string;
@@ -68,7 +74,7 @@ export interface AppDatabase {
   ): Promise<void>;
 }
 
-export const GENESIS_WALLET = GENESIS_ROOT_WALLET;
+export const GENESIS_WALLET = OWNER_ROOT_WALLET;
 
 // Local Persistent Store Implementation with 14-Level Matrix & ID Tracking
 class LocalFileDatabase implements AppDatabase {
@@ -105,10 +111,39 @@ class LocalFileDatabase implements AppDatabase {
           parsed.nextUserId = maxId + 1;
         }
 
-        // Ensure Root has ID 1 and all 5 slots active
-        if (parsed.users && parsed.users[GENESIS_WALLET]) {
-          parsed.users[GENESIS_WALLET].id = 1;
-          parsed.users[GENESIS_WALLET].activeLevels = Array.from({ length: 5 }, (_, i) => i + 1);
+        // Remove legacy placeholder root entry if present
+        const legacyRootKey = 'AiqxRoot11111111111111111111111111111111111';
+        let dirty = false;
+        if (parsed.users && parsed.users[legacyRootKey]) {
+          delete parsed.users[legacyRootKey];
+          dirty = true;
+        }
+
+        // Strict Owner Guarantee: ID 1 always belongs to OWNER_ROOT_WALLET with all 5 levels open
+        if (!parsed.users) parsed.users = {};
+        if (!parsed.users[GENESIS_WALLET]) {
+          parsed.users[GENESIS_WALLET] = {
+            id: OWNER_ROOT_ID,
+            wallet: GENESIS_WALLET,
+            sponsorId: null,
+            matrixParentId: null,
+            upline1: null,
+            upline2: null,
+            upline3: null,
+            joinTime: new Date('2025-01-01T00:00:00Z').toISOString(),
+            joinSignature: 'GENESIS_BOOTSTRAP_INITIAL_SIGNATURE',
+            activeLevels: [...ALL_OWNER_LEVELS],
+            slotRecords: {
+              1: { level: 1, totalCapacity: 3, filledCount: 0, occupantIds: [], completedCycles: 0 },
+            },
+          };
+          dirty = true;
+        } else {
+          parsed.users[GENESIS_WALLET] = enforceOwnerLevels(parsed.users[GENESIS_WALLET]);
+        }
+
+        if (dirty) {
+          this.saveData(parsed);
         }
 
         return parsed;
@@ -117,11 +152,11 @@ class LocalFileDatabase implements AppDatabase {
       console.warn('Could not read existing local store, initializing fresh store:', e);
     }
 
-    // Default Seed with Genesis Root Member (ID 1)
+    // Default Seed with Strict Owner Root Member (ID 1)
     const initial = {
       users: {
         [GENESIS_WALLET]: {
-          id: 1,
+          id: OWNER_ROOT_ID,
           wallet: GENESIS_WALLET,
           sponsorId: null,
           matrixParentId: null,
@@ -130,7 +165,7 @@ class LocalFileDatabase implements AppDatabase {
           upline3: null,
           joinTime: new Date('2025-01-01T00:00:00Z').toISOString(),
           joinSignature: 'GENESIS_BOOTSTRAP_INITIAL_SIGNATURE',
-          activeLevels: Array.from({ length: 5 }, (_, i) => i + 1),
+          activeLevels: [...ALL_OWNER_LEVELS],
           slotRecords: {
             1: { level: 1, totalCapacity: 3, filledCount: 0, occupantIds: [], completedCycles: 0 },
           },
@@ -139,58 +174,11 @@ class LocalFileDatabase implements AppDatabase {
       earnings: [] as EarningsRecord[],
       systemPool: [] as SystemPoolRecord[],
       processedSignatures: {} as Record<string, ProcessedTxRecord>,
-      contributions: this.getDefaultContributions(),
+      contributions: [] as ContributionRecord[],
       nextUserId: 2,
     };
     this.saveData(initial);
     return initial;
-  }
-
-  private getDefaultContributions(): ContributionRecord[] {
-    return [
-      {
-        id: 'contrib_1',
-        title: 'Solana Matrix X Anchor Smart Contract',
-        category: 'Smart Contract Development',
-        contributorWallet: '2SSHcFVHfiCdxYUyBwBWzULaAjQbixujKZCSKwwT8n1o',
-        contributorUserId: 1,
-        description: 'Complete 14-level doubling matrix Solana program in Rust with atomic SPL token settlement and Treasury verification.',
-        proofUrl: 'https://github.com/Aiqxfoundation/AIQXEarn',
-        requestedRewardAiqx: 5000,
-        grantedRewardAiqx: 5000,
-        status: 'rewarded',
-        submittedAt: '2026-10-15T10:00:00Z',
-        reviewedAt: '2026-10-16T12:00:00Z',
-        transactionSignature: 'sig_genesis_dev_grant_001',
-      },
-      {
-        id: 'contrib_2',
-        title: 'Institutional UI & Interactive Matrix Grid',
-        category: 'Frontend Development',
-        contributorWallet: '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU',
-        description: 'Responsive trading dashboard, live GeckoTerminal candlestick chart integration, and visual matrix network tree.',
-        proofUrl: 'https://github.com/Aiqxfoundation/AIQXEarn/pull/1',
-        requestedRewardAiqx: 2500,
-        grantedRewardAiqx: 2500,
-        status: 'rewarded',
-        submittedAt: '2026-10-20T14:30:00Z',
-        reviewedAt: '2026-10-21T09:15:00Z',
-        transactionSignature: 'sig_genesis_frontend_grant_002',
-      },
-      {
-        id: 'contrib_3',
-        title: 'Comprehensive Security Audit & Reentrancy Analysis',
-        category: 'Security Research',
-        contributorWallet: '9B5XszUGdMaxCZ7uSQhPzdks5ZQSmWxrmzCSkYd16G92',
-        description: 'Formal verification of SPL token transfer accounts, PDA authority validation, and crossover overflow resistance.',
-        proofUrl: 'https://solana.fm/address/2SSHcFVHfiCdxYUyBwBWzULaAjQbixujKZCSKwwT8n1o',
-        requestedRewardAiqx: 3500,
-        grantedRewardAiqx: 3500,
-        status: 'verified',
-        submittedAt: '2026-10-28T08:00:00Z',
-        reviewedAt: '2026-10-29T16:00:00Z',
-      },
-    ];
   }
 
   private saveData(dataToSave = this.data) {
@@ -209,12 +197,13 @@ class LocalFileDatabase implements AppDatabase {
   }
 
   async getUser(wallet: string): Promise<UserRecord | null> {
-    return this.data.users[wallet] || null;
+    const user = this.data.users[wallet] || null;
+    return user ? enforceOwnerLevels(user) : null;
   }
 
   async getUserById(id: number): Promise<UserRecord | null> {
     for (const u of Object.values(this.data.users)) {
-      if (u.id === id) return u;
+      if (u.id === id) return enforceOwnerLevels(u);
     }
     return null;
   }
@@ -227,10 +216,27 @@ class LocalFileDatabase implements AppDatabase {
   }
 
   async getAllUsers(): Promise<UserRecord[]> {
-    return Object.values(this.data.users);
+    return Object.values(this.data.users).map((u) => enforceOwnerLevels(u));
   }
 
   async createUser(user: UserRecord): Promise<UserRecord> {
+    // Protect strict owner ID 1 from being overwritten by any other wallet
+    if ((user.id === OWNER_ROOT_ID || isOwnerWallet(user.wallet)) && !isOwnerWallet(user.wallet)) {
+      throw new Error('Root ID 1 is permanently reserved for the protocol owner.');
+    }
+
+    if (isOwnerWallet(user.wallet)) {
+      const ownerRecord = enforceOwnerLevels(user);
+      if (!ownerRecord.slotRecords) {
+        ownerRecord.slotRecords = {
+          1: { level: 1, totalCapacity: 3, filledCount: 0, occupantIds: [], completedCycles: 0 },
+        };
+      }
+      this.data.users[GENESIS_WALLET] = ownerRecord;
+      this.saveData();
+      return ownerRecord;
+    }
+
     if (!user.id) {
       user.id = await this.getNextUserId();
     }
@@ -283,9 +289,10 @@ class LocalFileDatabase implements AppDatabase {
       };
     }
 
-    this.data.users[wallet] = user;
+    const normalized = enforceOwnerLevels(user);
+    this.data.users[wallet] = normalized;
     this.saveData();
-    return user;
+    return normalized;
   }
 
   async recycleSlot(wallet: string, level: number): Promise<{ user: UserRecord; cycle: number }> {
@@ -315,9 +322,10 @@ class LocalFileDatabase implements AppDatabase {
       completedCycles: newCycles,
     };
 
-    this.data.users[wallet] = user;
+    const normalized = enforceOwnerLevels(user);
+    this.data.users[wallet] = normalized;
     this.saveData();
-    return { user, cycle: newCycles };
+    return { user: normalized, cycle: newCycles };
   }
 
   async isSignatureProcessed(signature: string): Promise<boolean> {
@@ -459,7 +467,7 @@ class SupabaseDatabaseAdapter implements AppDatabase {
         .maybeSingle();
 
       if (error || !data) return this.localFallback.getUser(wallet);
-      return {
+      const row: UserRecord = {
         id: data.id,
         wallet: data.wallet,
         sponsorId: data.sponsor_id,
@@ -472,6 +480,7 @@ class SupabaseDatabaseAdapter implements AppDatabase {
         activeLevels: data.active_levels || [1],
         slotRecords: data.slot_records,
       };
+      return enforceOwnerLevels(row);
     } catch {
       return this.localFallback.getUser(wallet);
     }
@@ -486,7 +495,7 @@ class SupabaseDatabaseAdapter implements AppDatabase {
         .maybeSingle();
 
       if (error || !data) return this.localFallback.getUserById(id);
-      return {
+      const row: UserRecord = {
         id: data.id,
         wallet: data.wallet,
         sponsorId: data.sponsor_id,
@@ -499,6 +508,7 @@ class SupabaseDatabaseAdapter implements AppDatabase {
         activeLevels: data.active_levels || [1],
         slotRecords: data.slot_records,
       };
+      return enforceOwnerLevels(row);
     } catch {
       return this.localFallback.getUserById(id);
     }
@@ -515,19 +525,21 @@ class SupabaseDatabaseAdapter implements AppDatabase {
     try {
       const { data, error } = await this.client.from('users').select('*');
       if (error || !data) return this.localFallback.getAllUsers();
-      return data.map((d) => ({
-        id: d.id,
-        wallet: d.wallet,
-        sponsorId: d.sponsor_id,
-        matrixParentId: d.matrix_parent_id,
-        upline1: d.upline1,
-        upline2: d.upline2,
-        upline3: d.upline3,
-        joinTime: d.join_time,
-        joinSignature: d.join_signature,
-        activeLevels: d.active_levels || [1],
-        slotRecords: d.slot_records,
-      }));
+      return data.map((d) =>
+        enforceOwnerLevels({
+          id: d.id,
+          wallet: d.wallet,
+          sponsorId: d.sponsor_id,
+          matrixParentId: d.matrix_parent_id,
+          upline1: d.upline1,
+          upline2: d.upline2,
+          upline3: d.upline3,
+          joinTime: d.join_time,
+          joinSignature: d.join_signature,
+          activeLevels: d.active_levels || [1],
+          slotRecords: d.slot_records,
+        })
+      );
     } catch {
       return this.localFallback.getAllUsers();
     }

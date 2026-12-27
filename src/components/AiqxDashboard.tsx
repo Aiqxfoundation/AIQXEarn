@@ -148,12 +148,90 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
   const passUpAndCycle =
     (Number(earnings.crossoverEarnings) || 0) +
     (Number(earnings.uplineRecycleEarnings) || 0) +
-    (Number(earnings.downlineRewardEarnings) || 0);
+    (Number(earnings.downlineRewardEarnings) || 0) +
+    (Number(earnings.contributionEarnings) || 0);
 
-  const networkBonus =
-    (Number(earnings.l2Earnings) || 0) +
-    (Number(earnings.l3Earnings) || 0) +
-    passUpAndCycle;
+  const formatShortTime = (iso?: string) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const diffMs = Date.now() - d.getTime();
+    if (diffMs >= 0 && diffMs < 60 * 60 * 1000) {
+      const mins = Math.max(1, Math.floor(diffMs / 60000));
+      return `${mins}m ago`;
+    }
+    if (diffMs >= 0 && diffMs < 24 * 60 * 60 * 1000) {
+      return `${Math.floor(diffMs / (60 * 60 * 1000))}h ago`;
+    }
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  };
+
+  const incomeRows = useMemo(() => {
+    const sorted = [...(earnings.history || [])].sort(
+      (a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime()
+    );
+
+    const findLatest = (predicate: (e: EarningsRecord) => boolean) =>
+      sorted.find(predicate) || null;
+
+    const latestDirect = findLatest(
+      (e) => e.category === 'l1_reward' || (!e.category && e.level === 1)
+    );
+    const latestL2 = findLatest(
+      (e) => e.category === 'l2_reward' || (!e.category && e.level === 2)
+    );
+    const latestL3 = findLatest(
+      (e) => e.category === 'l3_reward' || (!e.category && e.level === 3)
+    );
+    const latestBonus = findLatest(
+      (e) =>
+        e.category === 'crossover_split' ||
+        e.category === 'upline_recycle' ||
+        e.category === 'downline_leader_reward' ||
+        e.category === 'contribution_grant'
+    );
+    const latestAny = findLatest(
+      (e) => e.category !== 'system_fixed' && e.category !== 'slot_fee_treasury'
+    );
+
+    return {
+      rows: [
+        {
+          key: 'direct',
+          label: 'Direct',
+          pct: 50,
+          color: 'bg-[#F5A623]',
+          latest: latestDirect,
+          total: Number(earnings.l1Earnings) || 0,
+        },
+        {
+          key: 'l2',
+          label: '2nd Circle',
+          pct: 30,
+          color: 'bg-[#10B981]',
+          latest: latestL2,
+          total: Number(earnings.l2Earnings) || 0,
+        },
+        {
+          key: 'l3',
+          label: '3rd Circle',
+          pct: 5,
+          color: 'bg-[#60A5FA]',
+          latest: latestL3,
+          total: Number(earnings.l3Earnings) || 0,
+        },
+        {
+          key: 'bonus',
+          label: 'Bonus',
+          pct: 15,
+          color: 'bg-[#4E5B75]',
+          latest: latestBonus,
+          total: passUpAndCycle,
+        },
+      ],
+      latestAny,
+    };
+  }, [earnings.history, earnings.l1Earnings, earnings.l2Earnings, earnings.l3Earnings, passUpAndCycle]);
 
   const handleCopy = async (text: string, key: 'wallet' | 'link') => {
     try {
@@ -188,10 +266,10 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
   return (
     <div className="py-2">
       {/* SINGLE UNIFIED DASHBOARD GRID */}
-      <section className="rounded-3xl bg-[#11161E] border border-[#1E2533] overflow-hidden">
-        {/* Optional Integrated Preview Strip */}
+      <section className="relative rounded-3xl bg-[#11161E] border border-[#1E2533] overflow-hidden">
+        {/* Optional Integrated Preview Strip (overlaid so height never shifts) */}
         {isPreviewMode && (
-          <div className="flex items-center justify-between px-6 sm:px-8 py-2.5 bg-[#0B0E11]/80 border-b border-[#1E2533] text-xs">
+          <div className="absolute top-0 inset-x-0 z-20 flex items-center justify-between px-6 sm:px-8 py-2 bg-[#0B0E11]/85 backdrop-blur-sm border-b border-[#1E2533] text-xs">
             <span className="font-mono text-[#F5A623] font-semibold">ID {memberId}</span>
             {onExitPreview && (
               <button
@@ -206,7 +284,7 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
         )}
 
         {/* Row 1: Visual Hero Stage */}
-        <div className="relative min-h-[260px] sm:min-h-[300px] flex items-stretch border-b border-[#1E2533]">
+        <div className="relative h-[320px] sm:h-[310px] flex items-stretch border-b border-[#1E2533] overflow-hidden">
           {/* Background Sculptural Render */}
           <img
             src={heroSculpture}
@@ -220,34 +298,40 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
             className="absolute inset-0 bg-gradient-to-r from-[#0B0E11] via-[#0B0E11]/90 sm:via-[#0B0E11]/75 to-[#0B0E11]/15"
           />
 
-          <div className="relative z-10 w-full p-6 sm:p-9 flex flex-col justify-between gap-7 max-w-2xl">
+          <div className="relative z-10 w-full p-5 sm:p-9 flex flex-col justify-between gap-4 sm:gap-7 max-w-2xl">
             {/* Top Identity Line */}
             <div className="flex flex-wrap items-center gap-3 text-xs text-[#8B949E]">
               <span className="font-mono font-bold text-white tabular-nums">ID {memberId}</span>
               <span aria-hidden="true" className="text-[#363E4D]">·</span>
               <span className="inline-flex items-center gap-1.5 font-mono">
-                <span>{formatAddress(user.wallet, 5)}</span>
-                <button
-                  type="button"
-                  onClick={() => handleCopy(user.wallet, 'wallet')}
-                  aria-label="Copy wallet"
-                  className="hover:text-white transition-colors cursor-pointer"
-                >
-                  {copiedKey === 'wallet' ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                </button>
-                <a
-                  href={getExplorerUrl(user.wallet, 'address', config.network)}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label="Solana Explorer"
-                  className="hover:text-[#F5A623] transition-colors"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+                {user.wallet ? (
+                  <>
+                    <span>{formatAddress(user.wallet, 5)}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(user.wallet, 'wallet')}
+                      aria-label="Copy wallet"
+                      className="hover:text-white transition-colors cursor-pointer"
+                    >
+                      {copiedKey === 'wallet' ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                    <a
+                      href={getExplorerUrl(user.wallet, 'address', config.network)}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label="Solana Explorer"
+                      className="hover:text-[#F5A623] transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </>
+                ) : (
+                  <span className="text-[#6E7681]">Protected</span>
+                )}
               </span>
               {user.sponsorId && (
                 <>
@@ -376,9 +460,9 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
           </button>
 
           <div className="p-5 sm:p-6">
-            <div className="text-xs text-[#8B949E]">Bonus</div>
+            <div className="text-xs text-[#8B949E]">Total Income</div>
             <div className="mt-1.5 text-2xl sm:text-3xl font-mono font-bold tabular-nums text-emerald-400">
-              {networkBonus.toLocaleString(undefined, { maximumFractionDigits: 1 })}
+              {totalEarned.toLocaleString(undefined, { maximumFractionDigits: 2 })}
             </div>
           </div>
 
@@ -457,38 +541,83 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
             </div>
           </div>
 
-          {/* Right: Visual Reward Split Donut + Breakdown */}
-          <div className="lg:col-span-5 p-6 sm:p-8 flex flex-col justify-center bg-[#0B0E11]/25">
-            <div className="flex flex-col sm:flex-row lg:flex-col xl:flex-row items-center gap-6 sm:gap-8">
-              <SplitDonut totalEarned={totalEarned} />
-
-              <div className="flex-1 w-full space-y-4 text-xs">
-                {[
-                  { label: 'Direct', pct: 50, val: earnings.l1Earnings, color: 'bg-[#F5A623]' },
-                  { label: '2nd Circle', pct: 30, val: earnings.l2Earnings, color: 'bg-[#10B981]' },
-                  { label: '3rd Circle', pct: 5, val: earnings.l3Earnings, color: 'bg-[#60A5FA]' },
-                  { label: 'Bonus', pct: 15, val: passUpAndCycle, color: 'bg-[#4E5B75]' },
-                ].map((row) => (
-                  <div key={row.label} className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className={`w-2 h-2 rounded-sm shrink-0 ${row.color}`} />
-                        <span className="text-white font-medium truncate">{row.label}</span>
-                        <span className="font-mono text-[#6E7681] tabular-nums">{row.pct}%</span>
-                      </div>
-                      <span className="font-mono font-bold tabular-nums text-[#E6EDF3] whitespace-nowrap">
-                        {(Number(row.val) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                      </span>
-                    </div>
-                    <div className="h-1.5 w-full rounded-full bg-[#0B0E11] overflow-hidden">
-                      <div
-                        className={`h-full rounded-full ${row.color}`}
-                        style={{ width: formatPctWidth(row.pct) }}
-                      />
-                    </div>
-                  </div>
-                ))}
+          {/* Right: Income Levels Table (Share, Latest & Total) */}
+          <div className="lg:col-span-5 p-6 sm:p-7 flex flex-col justify-between gap-5 bg-[#0B0E11]/25">
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-1 min-w-0">
+                <h2 className="text-sm font-semibold text-white">Income Levels</h2>
+                <p className="text-xs text-[#8B949E]">
+                  Latest &amp; cumulative AIQX by profit level
+                </p>
               </div>
+              <div className="scale-[0.72] origin-right -my-5 shrink-0">
+                <SplitDonut totalEarned={totalEarned} />
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[#1E2533] bg-[#0B0E11]/60 overflow-hidden">
+              <table className="w-full table-fixed border-collapse text-xs">
+                <thead>
+                  <tr className="h-9 border-b border-[#1E2533] bg-[#11161E]/80 text-[11px] font-medium text-[#8B949E]">
+                    <th className="w-[34%] px-3 text-left font-medium">Level</th>
+                    <th className="w-[16%] px-2 text-right font-medium">Share</th>
+                    <th className="w-[25%] px-2 text-right font-medium">Latest</th>
+                    <th className="w-[25%] px-3 text-right font-medium">Total</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1E2533]">
+                  {incomeRows.rows.map((row) => (
+                    <tr key={row.key} className="h-12">
+                      <td className="px-3">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className={`w-2 h-2 rounded-sm shrink-0 ${row.color}`} />
+                          <span className="text-white font-medium truncate">{row.label}</span>
+                        </div>
+                        <div className="mt-1 h-1 w-full rounded-full bg-[#171D27] overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${row.color}`}
+                            style={{ width: formatPctWidth(row.pct) }}
+                          />
+                        </div>
+                      </td>
+                      <td className="px-2 text-right font-mono tabular-nums text-[#8B949E]">
+                        {row.pct}%
+                      </td>
+                      <td className="px-2 text-right font-mono tabular-nums">
+                        {row.latest ? (
+                          <div className="leading-tight">
+                            <div className="text-emerald-400 font-semibold whitespace-nowrap">
+                              +{(Number(row.latest.amount) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                            </div>
+                            <div className="text-[10px] text-[#6E7681] truncate">
+                              {row.latest.sourceUserId ? `ID ${row.latest.sourceUserId}` : formatShortTime(row.latest.timestamp)}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-[#4E5766]">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 text-right font-mono font-bold tabular-nums text-[#E6EDF3] whitespace-nowrap">
+                        {row.total.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="h-11 border-t border-[#1E2533] bg-[#11161E]/80 font-mono tabular-nums">
+                    <td className="px-3 font-sans font-semibold text-white">Total</td>
+                    <td className="px-2 text-right text-[#8B949E]">100%</td>
+                    <td className="px-2 text-right text-emerald-400 font-semibold whitespace-nowrap">
+                      {incomeRows.latestAny
+                        ? `+${(Number(incomeRows.latestAny.amount) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}`
+                        : '—'}
+                    </td>
+                    <td className="px-3 text-right text-[#F5A623] font-bold whitespace-nowrap">
+                      {totalEarned.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
             </div>
           </div>
         </div>

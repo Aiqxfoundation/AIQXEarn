@@ -1,91 +1,168 @@
 {
-  "version": "1.0.0",
-  "name": "aiqx_matrix",
+  "address": "AiqxMatrix1111111111111111111111111111111111",
+  "metadata": {
+    "name": "aiqx_matrix",
+    "version": "1.0.0",
+    "spec": "0.1.0",
+    "description": "AIQX Foundation Matrix Program — 5-Tier Independent Matrix, Permanent IDs, Slot Reserve Vault, and Treasury Accounting"
+  },
   "instructions": [
     {
       "name": "initialize",
+      "discriminator": [175, 175, 109, 31, 13, 152, 155, 237],
       "accounts": [
-        { "name": "programState", "isMut": true, "isSigner": false },
-        { "name": "rootUser", "isMut": true, "isSigner": false },
-        { "name": "authority", "isMut": true, "isSigner": true },
-        { "name": "systemProgram", "isMut": false, "isSigner": false }
+        { "name": "program_state", "writable": true },
+        { "name": "token_mint" },
+        { "name": "slot_reserve_vault", "writable": true },
+        { "name": "root_user", "writable": true },
+        { "name": "root_level1_slot", "writable": true },
+        { "name": "authority", "writable": true, "signer": true },
+        { "name": "token_program", "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" },
+        { "name": "system_program", "address": "11111111111111111111111111111111" }
       ],
       "args": [
-        { "name": "tokenMint", "type": "publicKey" },
-        { "name": "treasuryWallet", "type": "publicKey" }
+        { "name": "treasury_wallet", "type": "pubkey" }
       ]
     },
     {
-      "name": "registerUser",
+      "name": "ensure_slot_record",
+      "discriminator": [77, 234, 196, 2, 100, 71, 45, 59],
       "accounts": [
-        { "name": "programState", "isMut": true, "isSigner": false },
-        { "name": "newUser", "isMut": true, "isSigner": false },
-        { "name": "sponsorAccount", "isMut": true, "isSigner": false },
-        { "name": "payer", "isMut": true, "isSigner": true },
-        { "name": "payerTokenAccount", "isMut": true, "isSigner": false },
-        { "name": "upline1TokenAccount", "isMut": true, "isSigner": false },
-        { "name": "upline2TokenAccount", "isMut": true, "isSigner": false },
-        { "name": "upline3TokenAccount", "isMut": true, "isSigner": false },
-        { "name": "slotActivationTokenAccount", "isMut": true, "isSigner": false },
-        { "name": "tokenProgram", "isMut": false, "isSigner": false },
-        { "name": "systemProgram", "isMut": false, "isSigner": false }
+        { "name": "program_state" },
+        { "name": "user_account" },
+        { "name": "slot_record", "writable": true },
+        { "name": "payer", "writable": true, "signer": true },
+        { "name": "system_program", "address": "11111111111111111111111111111111" }
       ],
       "args": [
-        { "name": "sponsorId", "type": "u64" },
-        { "name": "matrixParentId", "type": "u64" }
+        { "name": "target_level", "type": "u8" }
       ]
     },
     {
-      "name": "activateLevel",
+      "name": "set_paused",
+      "discriminator": [91, 60, 125, 192, 176, 225, 166, 218],
       "accounts": [
-        { "name": "programState", "isMut": true, "isSigner": false },
-        { "name": "userAccount", "isMut": true, "isSigner": false },
-        { "name": "payer", "isMut": true, "isSigner": true },
-        { "name": "payerTokenAccount", "isMut": true, "isSigner": false },
-        { "name": "recipient1TokenAccount", "isMut": true, "isSigner": false },
-        { "name": "recipient2TokenAccount", "isMut": true, "isSigner": false },
-        { "name": "recipient3TokenAccount", "isMut": true, "isSigner": false },
-        { "name": "treasuryTokenAccount", "isMut": true, "isSigner": false },
-        { "name": "tokenProgram", "isMut": false, "isSigner": false }
+        { "name": "program_state", "writable": true },
+        { "name": "authority", "signer": true }
       ],
       "args": [
-        { "name": "targetLevel", "type": "u8" }
+        { "name": "paused", "type": "bool" }
       ]
     },
     {
-      "name": "recycleSlot",
+      "name": "transfer_authority",
+      "discriminator": [48, 169, 76, 72, 229, 180, 55, 161],
       "accounts": [
-        { "name": "programState", "isMut": true, "isSigner": false },
-        { "name": "userAccount", "isMut": true, "isSigner": false },
-        { "name": "slotRecord", "isMut": true, "isSigner": false },
-        { "name": "payer", "isMut": true, "isSigner": true },
-        { "name": "payerTokenAccount", "isMut": true, "isSigner": false },
-        { "name": "eligibleUplineTokenAccount", "isMut": true, "isSigner": false },
-        { "name": "treasuryTokenAccount", "isMut": true, "isSigner": false },
-        { "name": "leader1TokenAccount", "isMut": true, "isSigner": false },
-        { "name": "leader2TokenAccount", "isMut": true, "isSigner": false },
-        { "name": "leader3TokenAccount", "isMut": true, "isSigner": false },
-        { "name": "tokenProgram", "isMut": false, "isSigner": false }
+        { "name": "program_state", "writable": true },
+        { "name": "authority", "signer": true }
       ],
       "args": [
-        { "name": "targetLevel", "type": "u8" }
+        { "name": "new_authority", "type": "pubkey" }
+      ]
+    },
+    {
+      "name": "register_user",
+      "discriminator": [2, 241, 150, 223, 99, 214, 116, 97],
+      "accounts": [
+        { "name": "program_state", "writable": true },
+        { "name": "new_user", "writable": true },
+        { "name": "new_user_slot_record", "writable": true },
+        { "name": "sponsor_account", "writable": true },
+        { "name": "sponsor_slot_record", "writable": true },
+        { "name": "upline2_account" },
+        { "name": "upline3_account" },
+        { "name": "payer", "writable": true, "signer": true },
+        { "name": "payer_token_account", "writable": true },
+        { "name": "upline1_token_account", "writable": true },
+        { "name": "upline2_token_account", "writable": true },
+        { "name": "upline3_token_account", "writable": true },
+        { "name": "slot_reserve_vault", "writable": true },
+        { "name": "token_program", "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" },
+        { "name": "system_program", "address": "11111111111111111111111111111111" }
+      ],
+      "args": [
+        { "name": "sponsor_id", "type": "u64" },
+        { "name": "matrix_parent_id", "type": "u64" }
+      ]
+    },
+    {
+      "name": "activate_level",
+      "discriminator": [166, 99, 202, 3, 220, 189, 79, 252],
+      "accounts": [
+        { "name": "program_state", "writable": true },
+        { "name": "user_account", "writable": true },
+        { "name": "slot_record", "writable": true },
+        { "name": "recipient1_account" },
+        { "name": "recipient2_account" },
+        { "name": "recipient3_account" },
+        { "name": "payer", "writable": true, "signer": true },
+        { "name": "payer_token_account", "writable": true },
+        { "name": "recipient1_token_account", "writable": true },
+        { "name": "recipient2_token_account", "writable": true },
+        { "name": "recipient3_token_account", "writable": true },
+        { "name": "treasury_token_account", "writable": true },
+        { "name": "token_program", "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" },
+        { "name": "system_program", "address": "11111111111111111111111111111111" }
+      ],
+      "args": [
+        { "name": "target_level", "type": "u8" }
+      ]
+    },
+    {
+      "name": "recycle_slot",
+      "discriminator": [39, 115, 220, 53, 121, 28, 138, 207],
+      "accounts": [
+        { "name": "program_state", "writable": true },
+        { "name": "user_account" },
+        { "name": "slot_record", "writable": true },
+        { "name": "eligible_upline_account" },
+        { "name": "leader1_account" },
+        { "name": "leader2_account" },
+        { "name": "leader3_account" },
+        { "name": "payer", "writable": true, "signer": true },
+        { "name": "payer_token_account", "writable": true },
+        { "name": "eligible_upline_token_account", "writable": true },
+        { "name": "treasury_token_account", "writable": true },
+        { "name": "leader1_token_account", "writable": true },
+        { "name": "leader2_token_account", "writable": true },
+        { "name": "leader3_token_account", "writable": true },
+        { "name": "token_program", "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" }
+      ],
+      "args": [
+        { "name": "target_level", "type": "u8" }
       ]
     }
   ],
   "accounts": [
+    { "name": "ProgramState", "discriminator": [77, 209, 137, 229, 149, 67, 167, 230] },
+    { "name": "UserAccount", "discriminator": [211, 33, 136, 16, 186, 110, 242, 127] },
+    { "name": "LevelSlotRecord", "discriminator": [108, 246, 255, 100, 3, 180, 75, 47] }
+  ],
+  "events": [
+    { "name": "ProtocolInitialized", "discriminator": [173, 122, 168, 254, 9, 118, 76, 132] },
+    { "name": "PauseStateChanged", "discriminator": [224, 2, 23, 9, 225, 156, 4, 72] },
+    { "name": "AuthorityTransferred", "discriminator": [245, 109, 179, 54, 135, 92, 22, 64] },
+    { "name": "UserRegistered", "discriminator": [21, 42, 216, 163, 99, 51, 200, 222] },
+    { "name": "LevelActivated", "discriminator": [75, 237, 133, 94, 117, 209, 215, 54] },
+    { "name": "SlotRecycled", "discriminator": [17, 108, 13, 104, 141, 186, 138, 122] }
+  ],
+  "types": [
     {
       "name": "ProgramState",
       "type": {
         "kind": "struct",
         "fields": [
-          { "name": "authority", "type": "publicKey" },
-          { "name": "tokenMint", "type": "publicKey" },
-          { "name": "treasuryWallet", "type": "publicKey" },
-          { "name": "rootWallet", "type": "publicKey" },
-          { "name": "totalMembers", "type": "u64" },
-          { "name": "totalDistributed", "type": "u64" },
-          { "name": "totalTreasuryCollected", "type": "u64" },
-          { "name": "bump", "type": "u8" }
+          { "name": "authority", "type": "pubkey" },
+          { "name": "token_mint", "type": "pubkey" },
+          { "name": "treasury_wallet", "type": "pubkey" },
+          { "name": "slot_reserve_vault", "type": "pubkey" },
+          { "name": "root_wallet", "type": "pubkey" },
+          { "name": "total_members", "type": "u64" },
+          { "name": "total_distributed", "type": "u64" },
+          { "name": "total_treasury_collected", "type": "u64" },
+          { "name": "paused", "type": "bool" },
+          { "name": "bump", "type": "u8" },
+          { "name": "slot_vault_bump", "type": "u8" }
         ]
       }
     },
@@ -94,30 +171,143 @@
       "type": {
         "kind": "struct",
         "fields": [
-          { "name": "userId", "type": "u64" },
-          { "name": "wallet", "type": "publicKey" },
-          { "name": "sponsorId", "type": "u64" },
-          { "name": "sponsorWallet", "type": "publicKey" },
-          { "name": "matrixParentId", "type": "u64" },
-          { "name": "registrationTimestamp", "type": "i64" },
-          { "name": "activeLevelsMask", "type": "u16" },
-          { "name": "directReferralsCount", "type": "u32" },
-          { "name": "directEarnings", "type": "u64" },
-          { "name": "indirectEarnings", "type": "u64" },
-          { "name": "thirdLineEarnings", "type": "u64" },
-          { "name": "crossoverEarnings", "type": "u64" },
-          { "name": "totalEarnings", "type": "u64" },
+          { "name": "user_id", "type": "u64" },
+          { "name": "wallet", "type": "pubkey" },
+          { "name": "sponsor_id", "type": "u64" },
+          { "name": "sponsor_wallet", "type": "pubkey" },
+          { "name": "upline2_wallet", "type": "pubkey" },
+          { "name": "upline3_wallet", "type": "pubkey" },
+          { "name": "matrix_parent_id", "type": "u64" },
+          { "name": "registration_timestamp", "type": "i64" },
+          { "name": "active_levels_mask", "type": "u16" },
+          { "name": "direct_referrals_count", "type": "u32" },
+          { "name": "direct_earnings", "type": "u64" },
+          { "name": "indirect_earnings", "type": "u64" },
+          { "name": "third_line_earnings", "type": "u64" },
+          { "name": "crossover_earnings", "type": "u64" },
+          { "name": "total_earnings", "type": "u64" },
           { "name": "bump", "type": "u8" }
+        ]
+      }
+    },
+    {
+      "name": "LevelSlotRecord",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          { "name": "user_id", "type": "u64" },
+          { "name": "wallet", "type": "pubkey" },
+          { "name": "level", "type": "u8" },
+          { "name": "capacity", "type": "u32" },
+          { "name": "filled_count", "type": "u32" },
+          { "name": "cycles_completed", "type": "u32" },
+          { "name": "bump", "type": "u8" }
+        ]
+      }
+    },
+    {
+      "name": "ProtocolInitialized",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          { "name": "authority", "type": "pubkey" },
+          { "name": "token_mint", "type": "pubkey" },
+          { "name": "treasury_wallet", "type": "pubkey" },
+          { "name": "slot_reserve_vault", "type": "pubkey" },
+          { "name": "root_wallet", "type": "pubkey" }
+        ]
+      }
+    },
+    {
+      "name": "PauseStateChanged",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          { "name": "authority", "type": "pubkey" },
+          { "name": "paused", "type": "bool" }
+        ]
+      }
+    },
+    {
+      "name": "AuthorityTransferred",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          { "name": "previous_authority", "type": "pubkey" },
+          { "name": "new_authority", "type": "pubkey" }
+        ]
+      }
+    },
+    {
+      "name": "UserRegistered",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          { "name": "user_id", "type": "u64" },
+          { "name": "wallet", "type": "pubkey" },
+          { "name": "sponsor_id", "type": "u64" },
+          { "name": "sponsor_wallet", "type": "pubkey" },
+          { "name": "upline2_wallet", "type": "pubkey" },
+          { "name": "upline3_wallet", "type": "pubkey" },
+          { "name": "matrix_parent_id", "type": "u64" }
+        ]
+      }
+    },
+    {
+      "name": "LevelActivated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          { "name": "user_id", "type": "u64" },
+          { "name": "wallet", "type": "pubkey" },
+          { "name": "level", "type": "u8" },
+          { "name": "slot_fee", "type": "u64" },
+          { "name": "recipient1", "type": "pubkey" },
+          { "name": "recipient2", "type": "pubkey" },
+          { "name": "recipient3", "type": "pubkey" }
+        ]
+      }
+    },
+    {
+      "name": "SlotRecycled",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          { "name": "user_id", "type": "u64" },
+          { "name": "wallet", "type": "pubkey" },
+          { "name": "level", "type": "u8" },
+          { "name": "cycle", "type": "u32" },
+          { "name": "eligible_upline", "type": "pubkey" },
+          { "name": "leader1", "type": "pubkey" },
+          { "name": "leader2", "type": "pubkey" },
+          { "name": "leader3", "type": "pubkey" }
         ]
       }
     }
   ],
   "errors": [
     { "code": 6000, "name": "UserAlreadyRegistered", "msg": "User is already registered in AIQX Matrix." },
-    { "code": 6001, "name": "SelfReferralProhibited", "msg": "Self-referral is strictly prohibited." },
-    { "code": 6002, "name": "SponsorNotFound", "msg": "Sponsor user account does not exist." },
-    { "code": 6003, "name": "InvalidMatrixLevel", "msg": "Invalid Matrix level. Must be between 1 and 14." },
-    { "code": 6004, "name": "LevelAlreadyActive", "msg": "Requested level is already active for this account." },
-    { "code": 6005, "name": "InvalidTreasuryAddress", "msg": "Treasury wallet address does not match protocol configuration." }
+    { "code": 6001, "name": "SelfReferralProhibited", "msg": "Self-referral or self-payout is strictly prohibited." },
+    { "code": 6002, "name": "SponsorNotFound", "msg": "Sponsor user account does not match the provided sponsor ID." },
+    { "code": 6003, "name": "InvalidMatrixLevel", "msg": "Invalid Matrix tier level. Must be between 1 and 5." },
+    { "code": 6004, "name": "LevelAlreadyActive", "msg": "Requested tier level is already active for this account." },
+    { "code": 6005, "name": "LevelNotActive", "msg": "Requested tier level is not yet active for this account." },
+    { "code": 6006, "name": "PrerequisiteLevelRequired", "msg": "Prerequisite lower level must be activated first." },
+    { "code": 6007, "name": "InsufficientBalance", "msg": "Insufficient SPL token balance for registration, upgrade, or recycle fee." },
+    { "code": 6008, "name": "InvalidTreasuryAddress", "msg": "Treasury wallet address does not match protocol configuration." },
+    { "code": 6009, "name": "TreasuryCommissionViolation", "msg": "Treasury receives strictly slot fees, not referral commissions." },
+    { "code": 6010, "name": "MathOverflow", "msg": "Math calculation overflow occurred." },
+    { "code": 6011, "name": "SlotCapacityExhausted", "msg": "Matrix slot capacity exhausted." },
+    { "code": 6012, "name": "SlotNotFull", "msg": "Slot is not yet full and cannot be recycled." },
+    { "code": 6013, "name": "InvalidSlotRecord", "msg": "Slot record does not match the target user or tier level." },
+    { "code": 6014, "name": "InvalidTokenMint", "msg": "SPL token account mint does not match official AIQX mint." },
+    { "code": 6015, "name": "InvalidTokenOwner", "msg": "SPL token account owner does not match the expected recipient or vault." },
+    { "code": 6016, "name": "InvalidDecimals", "msg": "Token mint must use exactly 6 decimals." },
+    { "code": 6017, "name": "InvalidUplineChain", "msg": "Upline chain accounts do not match the on-chain sponsor hierarchy." },
+    { "code": 6018, "name": "InvalidRecipientAccount", "msg": "Recipient account is not qualified for this tier level." },
+    { "code": 6019, "name": "InvalidMatrixParent", "msg": "Invalid matrix placement parent ID." },
+    { "code": 6020, "name": "ZeroAddressNotAllowed", "msg": "Zero/default public key is not allowed." },
+    { "code": 6021, "name": "ProgramPaused", "msg": "Protocol is currently paused by governance authority." },
+    { "code": 6022, "name": "Unauthorized", "msg": "Unauthorized operation." }
   ]
 }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useWallet, useConnection } from '@solana/wallet-adapter-react';
 import { WalletProvider, useWalletNotice } from './context/WalletProvider';
 import { Header, NavigationTab } from './components/Header';
@@ -10,12 +10,16 @@ import { JoinSection } from './components/JoinSection';
 import { TokenGuideModal } from './components/TokenGuideModal';
 import { TotalTeamPicture } from './components/matrix/TotalTeamPicture';
 
+import { PublicKey } from '@solana/web3.js';
 import {
   DEFAULT_CONFIG,
   AppConfig,
-  fetchSolBalance,
-  fetchTokenBalance,
+  getDefaultRpcProxyUrl,
+  fetchWalletBalancesViaApi,
+  prepareAtomicLevelUpgradeTransaction,
+  confirmTransactionHttp,
 } from './lib/solana';
+import { dedupedFetchJson, isWithinCooldown } from './lib/fetchGuard';
 import {
   PoolMetrics,
   EMPTY_POOL_METRICS,
@@ -46,7 +50,7 @@ const EMPTY_REFERRALS = {
 };
 
 function AppContent() {
-  const { publicKey, connected } = useWallet();
+  const { publicKey, connected, sendTransaction } = useWallet();
   const { connection } = useConnection();
   const { notice, clearNotice } = useWalletNotice();
 
@@ -103,6 +107,13 @@ function AppContent() {
   const [solBalance, setSolBalance] = useState<number>(0);
   const [referralParam, setReferralParam] = useState<string>('');
 
+  // Concurrency guards to prevent stale state overwrites and duplicate RPC/action calls
+  const userLoadSeqRef = useRef<number>(0);
+  const previewLoadSeqRef = useRef<number>(0);
+  const activatingTierRef = useRef<boolean>(false);
+  const lastManualRefreshRef = useRef<number>(0);
+  const lastPoolFetchRef = useRef<number>(0);
+
   // Extract ?ref= from URL
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -112,13 +123,13 @@ function AppContent() {
     }
   }, []);
 
-  // Fetch strictly real pool metrics from server (Raydium v3 + Solana RPC)
+  // Fetch strictly real pool metrics from server (single-flight deduplicated)
   const loadPoolMetrics = useCallback(async () => {
     setIsPoolLoading(true);
     try {
-      const res = await fetch('/api/market/pool');
-      const data = await res.json();
-      if (res.ok && data && data.success) {
+      const { ok, data } = await dedupedFetchJson<any>('/api/market/pool');
+      if (ok && data && data.success) {
+        lastPoolFetchRef.current = Date.now();
         setPoolMetrics({
           address: data.poolAddress || VERIFIED_POOL_ADDRESS,
           name: data.name || 'AIQX / SOL',
@@ -167,19 +178,17 @@ function AppContent() {
     }
   }, []);
 
-  // Fetch Public Config
+  // Fetch Public Config (single-flight deduplicated)
   const loadPlatformData = useCallback(async () => {
     try {
-      const res = await fetch('/api/config');
-      if (!res.ok) return;
-      const configRes = await res.json();
-      if (configRes) setConfig(configRes);
+      const { ok, data: configRes } = await dedupedFetchJson<AppConfig>('/api/config');
+      if (ok && configRes) setConfig(configRes);
     } catch (err) {
       console.warn('Could not load config:', err);
     }
   }, []);
 
-  // Load Member Data for Preview/Inspection
+  // Load Member Data for Preview/Inspection (sequence-guarded against stale overwrites)
   const loadPreviewMember = useCallback(
     async (
       idOrWallet: string | number,
@@ -192,12 +201,13 @@ function AppContent() {
         return false;
       }
 
+      const seq = ++previewLoadSeqRef.current;
       setIsLoadingMember(true);
       try {
-        const res = await fetch(`/api/user/${encodeURIComponent(trimmed)}`);
-        const data = await res.json().catch(() => null);
+        const { ok, data } = await dedupedFetchJson<any>(`/api/user/${encodeURIComponent(trimmed)}`);
+        if (seq !== previewLoadSeqRef.current) return false;
 
-        if (res.ok && data && data.success && data.user) {
+        if (ok && data && data.success && data.user) {
           setPreviewUserData(data.user);
           setPreviewEarningsData(data.earnings || EMPTY_EARNINGS);
           setPreviewReferralsData(data.referrals || EMPTY_REFERRALS);
@@ -220,27 +230,49 @@ function AppContent() {
         setAppError(data?.error || 'Unable to load network member data.');
         return false;
       } catch (err) {
+        if (seq !== previewLoadSeqRef.current) return false;
         console.warn('Failed to load member:', err);
         setAppError('Unable to reach the server. Please try again.');
         return false;
       } finally {
-        setIsLoadingMember(false);
+        if (seq === previewLoadSeqRef.current) {
+          setIsLoadingMember(false);
+        }
       }
     },
     []
   );
 
-  // Initial load (quietly displays ID 1 without forcing preview banner)
+  // Initial load + visibility-aware pool polling (NO background wallet balance polling)
   useEffect(() => {
     loadPlatformData();
     loadPoolMetrics();
     loadPreviewMember('1', false, false);
-    const interval = setInterval(loadPoolMetrics, 30000);
-    return () => clearInterval(interval);
+
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      loadPoolMetrics();
+    }, 30_000);
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        if (Date.now() - lastPoolFetchRef.current >= 30_000) {
+          loadPoolMetrics();
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [loadPlatformData, loadPoolMetrics, loadPreviewMember]);
 
-  // Fetch Balances & User Status for connected wallet
-  const loadUserData = useCallback(async () => {
+  // Fetch Balances & User Status ONLY on connect, explicit manual refresh, or post-confirmed action
+  const loadUserData = useCallback(async (forceFreshBalance = false) => {
+    const seq = ++userLoadSeqRef.current;
+
     if (!publicKey) {
       setIsRegistered(false);
       setUserData(null);
@@ -253,36 +285,45 @@ function AppContent() {
 
     const walletAddress = publicKey.toBase58();
     try {
-      const [solBal, tokenBal] = await Promise.all([
-        fetchSolBalance(connection, walletAddress),
-        fetchTokenBalance(connection, walletAddress, config.tokenMint, config.decimals),
+      const [balanceRes, userRes] = await Promise.allSettled([
+        fetchWalletBalancesViaApi(walletAddress, { force: forceFreshBalance }),
+        dedupedFetchJson<any>(`/api/user/${encodeURIComponent(walletAddress)}`),
       ]);
-      setSolBalance(solBal);
-      setAiqxBalance(tokenBal);
+      if (seq !== userLoadSeqRef.current) return;
 
-      const res = await fetch(`/api/user/${encodeURIComponent(walletAddress)}`);
-      const data = await res.json().catch(() => null);
-
-      if (res.ok && data && data.success && data.registered && data.user) {
-        setIsRegistered(true);
-        setUserData(data.user);
-        setEarningsData(data.earnings || EMPTY_EARNINGS);
-        setReferralsData(data.referrals || EMPTY_REFERRALS);
+      if (balanceRes.status === 'fulfilled') {
+        setSolBalance(balanceRes.value.solBalance);
+        setAiqxBalance(balanceRes.value.aiqxBalance);
       } else {
-        setIsRegistered(false);
-        setUserData(null);
-        setEarningsData(EMPTY_EARNINGS);
-        setReferralsData(EMPTY_REFERRALS);
+        console.warn('Error fetching wallet balances:', balanceRes.reason);
+      }
+
+      if (userRes.status === 'fulfilled') {
+        const { ok, data } = userRes.value;
+        if (ok && data && data.success && data.registered && data.user) {
+          setIsRegistered(true);
+          setUserData(data.user);
+          setEarningsData(data.earnings || EMPTY_EARNINGS);
+          setReferralsData(data.referrals || EMPTY_REFERRALS);
+        } else {
+          setIsRegistered(false);
+          setUserData(null);
+          setEarningsData(EMPTY_EARNINGS);
+          setReferralsData(EMPTY_REFERRALS);
+        }
+      } else {
+        throw userRes.reason;
       }
     } catch (err) {
+      if (seq !== userLoadSeqRef.current) return;
       console.warn('Error fetching user data:', err);
       setAppError('Unable to refresh wallet account data.');
     }
-  }, [publicKey, connection, config.tokenMint, config.decimals]);
+  }, [publicKey]);
 
   // Always sync on both connect and disconnect so stale wallet state is cleared
   useEffect(() => {
-    loadUserData();
+    loadUserData(false);
   }, [connected, publicKey, loadUserData]);
 
   const handlePreviewSubmit = (idOrWallet: string) => {
@@ -325,46 +366,85 @@ function AppContent() {
       !connected ||
       !userData ||
       !displayUser ||
-      userData.wallet !== displayUser.wallet
+      userData.id !== displayUser.id
   );
 
-  // Calls existing backend tier-upgrade route strictly for the connected member's own wallet
+  // Builds, signs, confirms (HTTP blockheight polling), and verifies an on-chain SPL transaction
   const handleActivateTier = async (tierConfig: { level: number; entryFee: number }) => {
-    if (isReadOnlyAccount || !userData) {
+    if (activatingTierRef.current) return;
+    if (isReadOnlyAccount || !userData || !publicKey) {
       setAppError('Connect this member wallet to unlock tiers.');
       return;
     }
 
+    activatingTierRef.current = true;
     try {
       setIsActivatingTier(true);
       setAppError(null);
-      const res = await fetch('/api/matrix/upgrade-level', {
+
+      // 1. Fetch exact crossover/Treasury distribution from server
+      const distRes = await fetch(
+        `/api/matrix/crossover-check?wallet=${encodeURIComponent(userData.wallet)}&level=${tierConfig.level}`
+      );
+      const distData = await distRes.json().catch(() => null);
+      if (!distRes.ok || !distData?.success || !distData?.distribution) {
+        setAppError(distData?.error || 'Could not compute tier payout split.');
+        return;
+      }
+
+      // 2. Build & send atomic SPL transaction (15% Treasury fee + 85% commission pool)
+      const prepared = await prepareAtomicLevelUpgradeTransaction({
+        connection,
+        payerWallet: publicKey,
+        tokenMint: new PublicKey(config.tokenMint),
+        distribution: distData.distribution,
+        decimals: config.decimals,
+      });
+
+      const signature = await sendTransaction(prepared.transaction, connection, {
+        skipPreflight: false,
+        preflightCommitment: 'confirmed',
+      });
+      await confirmTransactionHttp({
+        connection,
+        signature,
+        lastValidBlockHeight: prepared.lastValidBlockHeight,
+      });
+
+      // 3. Submit confirmed signature to strict backend verifier
+      const res = await fetch('/api/matrix/activate-level', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          signature,
           wallet: userData.wallet,
           level: tierConfig.level,
         }),
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data && data.success) {
-        await Promise.all([loadUserData(), loadPlatformData(), loadPoolMetrics()]);
+        await Promise.all([loadUserData(true), loadPlatformData(), loadPoolMetrics()]);
         setActiveTab('tiers');
       } else {
-        setAppError(data?.error || 'Unable to unlock this tier. Please try again.');
+        setAppError(data?.error || 'Unable to verify this tier unlock on-chain.');
       }
-    } catch (err) {
+    } catch (err: any) {
       console.warn('Error activating tier:', err);
-      setAppError('Network error while unlocking tier. Please try again.');
+      setAppError(err?.message || 'Transaction cancelled or network error while unlocking tier.');
     } finally {
+      activatingTierRef.current = false;
       setIsActivatingTier(false);
     }
   };
 
   const handleRefreshAll = async () => {
+    if (isRefreshing || isWithinCooldown(lastManualRefreshRef.current, 3_000)) {
+      return;
+    }
+    lastManualRefreshRef.current = Date.now();
     setIsRefreshing(true);
     try {
-      const tasks: Promise<unknown>[] = [loadPlatformData(), loadPoolMetrics(), loadUserData()];
+      const tasks: Promise<unknown>[] = [loadPlatformData(), loadPoolMetrics(), loadUserData(true)];
       if (displayUser?.id && (isPreviewMode || !userData)) {
         tasks.push(loadPreviewMember(String(displayUser.id), isPreviewMode, false));
       }
@@ -396,45 +476,49 @@ function AppContent() {
         payoutHistory={userData ? earningsData.history : []}
       />
 
-      {notice && (
-        <div className="bg-[#11161E] border-b border-[#F5A623]/30 px-4 py-2.5 text-xs text-[#E6EDF3] flex items-center justify-between">
-          <div className="flex items-center gap-2 max-w-4xl">
-            <AlertTriangle className="w-4 h-4 text-[#F5A623] shrink-0" />
-            <span className="leading-relaxed">{notice}</span>
-          </div>
-          <button
-            type="button"
-            onClick={clearNotice}
-            className="ml-4 px-2.5 py-0.5 rounded bg-[#1E2533] hover:bg-[#2A3448] text-white font-mono cursor-pointer transition-colors text-[11px]"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
+      {(notice || appError) && (
+        <div className="fixed top-16 inset-x-0 z-30 pointer-events-none flex flex-col">
+          {notice && (
+            <div className="pointer-events-auto bg-[#11161E]/95 backdrop-blur-md border-b border-[#F5A623]/30 px-4 py-2.5 text-xs text-[#E6EDF3] flex items-center justify-between shadow-lg">
+              <div className="flex items-center gap-2 max-w-4xl min-w-0">
+                <AlertTriangle className="w-4 h-4 text-[#F5A623] shrink-0" />
+                <span className="leading-relaxed truncate">{notice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={clearNotice}
+                className="ml-4 px-2.5 py-0.5 rounded bg-[#1E2533] hover:bg-[#2A3448] text-white font-mono cursor-pointer transition-colors text-[11px] shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
 
-      {appError && (
-        <div
-          role="alert"
-          className="bg-[#1F1417] border-b border-[#3D2229] px-4 py-2.5 text-xs text-rose-200 flex items-center justify-between"
-        >
-          <div className="flex items-center gap-2 max-w-4xl">
-            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-            <span className="leading-relaxed">{appError}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setAppError(null)}
-            className="ml-4 px-2.5 py-0.5 rounded bg-[#2D1D22] hover:bg-[#3D272E] text-white font-mono cursor-pointer transition-colors text-[11px]"
-          >
-            Dismiss
-          </button>
+          {appError && (
+            <div
+              role="alert"
+              className="pointer-events-auto bg-[#1F1417]/95 backdrop-blur-md border-b border-[#3D2229] px-4 py-2.5 text-xs text-rose-200 flex items-center justify-between shadow-lg"
+            >
+              <div className="flex items-center gap-2 max-w-4xl min-w-0">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                <span className="leading-relaxed truncate">{appError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAppError(null)}
+                className="ml-4 px-2.5 py-0.5 rounded bg-[#2D1D22] hover:bg-[#3D272E] text-white font-mono cursor-pointer transition-colors text-[11px] shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
         </div>
       )}
 
       {/* Clean Full-Width Main Viewport */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      <main className="flex-1 max-w-7xl w-full min-w-0 mx-auto px-4 sm:px-6 lg:px-8 py-6">
         {(activeTab === 'dashboard' || activeTab === 'tiers') && !displayUser && (
-          <div className="rounded-2xl bg-[#11161E] border border-[#1E2533] p-10 text-center space-y-4">
+          <div className="rounded-2xl bg-[#11161E] border border-[#1E2533] p-10 min-h-[520px] flex items-center justify-center text-center">
             {isLoadingMember ? (
               <div className="space-y-2">
                 <div className="w-8 h-8 mx-auto rounded-full border-2 border-[#1E2533] border-t-[#F5A623] animate-spin" />
@@ -507,12 +591,13 @@ function AppContent() {
         {activeTab === 'team-picture' && (
           <TotalTeamPicture
             config={config}
-            currentUser={userData}
-            referrals={referralsData}
+            currentUser={displayUser}
+            referrals={displayReferrals}
             onPreviewMemberId={(id) => {
               setPreviewIdInput(String(id));
               loadPreviewMember(String(id), true, true);
             }}
+            onBack={() => setActiveTab('dashboard')}
           />
         )}
 
@@ -524,7 +609,8 @@ function AppContent() {
             solBalance={solBalance}
             aiqxBalance={aiqxBalance}
             onRefreshPool={loadPoolMetrics}
-            onRefreshBalances={loadUserData}
+            onRefreshBalances={() => loadUserData(true)}
+            onBack={() => setActiveTab('dashboard')}
           />
         )}
 
@@ -533,6 +619,7 @@ function AppContent() {
             config={config}
             onNavigateToGrowth={() => setActiveTab('tiers')}
             onNavigateToJoin={() => setIsJoinModalOpen(true)}
+            onBack={() => setActiveTab('dashboard')}
           />
         )}
       </main>
@@ -561,11 +648,11 @@ function AppContent() {
                 solBalance={solBalance}
                 isRegistered={isRegistered}
                 onJoinSuccess={() => {
-                  loadUserData();
+                  loadUserData(true);
                   loadPlatformData();
                   setIsJoinModalOpen(false);
                 }}
-                onRefreshBalances={loadUserData}
+                onRefreshBalances={() => loadUserData(true)}
                 onGoToDex={() => {
                   setIsJoinModalOpen(false);
                   setActiveTab('terminal');
@@ -603,7 +690,7 @@ function AppContent() {
 
 export default function App() {
   return (
-    <WalletProvider>
+    <WalletProvider rpcUrl={getDefaultRpcProxyUrl()}>
       <AppContent />
     </WalletProvider>
   );

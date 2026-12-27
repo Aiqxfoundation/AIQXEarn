@@ -1,10 +1,16 @@
 @import "tailwindcss";
 
 @layer base {
+  html {
+    scrollbar-gutter: stable;
+    overflow-x: clip;
+  }
+
   body {
     background-color: #0b0e11;
     color: #e6edf3;
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    overflow-x: clip;
   }
 
   code, pre, .font-mono {
@@ -61,7 +67,6 @@
   background: #E59917 !important;
   color: #0B0E11 !important;
   box-shadow: 0 4px 18px rgba(245, 166, 35, 0.4) !important;
-  transform: translateY(-1px);
 }
 
 .wallet-adapter-dropdown-list {

@@ -1,4 +1,4 @@
-import React, { FC, useState, useEffect } from 'react';
+import React, { FC, useState, useEffect, useRef } from 'react';
 import { useWallet, useConnection } from '@solana/wallet-adapter-react';
 import { PublicKey } from '@solana/web3.js';
 import {
@@ -25,7 +25,8 @@ import {
 } from '../../lib/referral-engine';
 import {
   AppConfig,
-  createAtomicLevelUpgradeTransaction,
+  prepareAtomicLevelUpgradeTransaction,
+  confirmTransactionHttp,
   getExplorerUrl,
 } from '../../lib/solana';
 import { AiqxSlotCard, SlotCardData } from './AiqxSlotCard';
@@ -59,6 +60,7 @@ export const MatrixXSection: FC<MatrixXSectionProps> = ({
   const [upgradeSuccessTx, setUpgradeSuccessTx] = useState<string | null>(null);
   const [slotsDataMap, setSlotsDataMap] = useState<Record<number, SlotCardData>>({});
   const [userProfile, setUserProfile] = useState<any>(null);
+  const isUpgradingRef = useRef<boolean>(false);
 
   const highestActiveLevel = Math.max(...userActiveLevels, 1);
   const nextLevelToUpgrade = highestActiveLevel < 5 ? highestActiveLevel + 1 : null;
@@ -99,6 +101,7 @@ export const MatrixXSection: FC<MatrixXSectionProps> = ({
   };
 
   const handleExecuteUpgrade = async () => {
+    if (isUpgradingRef.current) return;
     if (!selectedLevel || !publicKey || !connected) return;
 
     if (aiqxBalance < selectedLevel.totalPackageFee) {
@@ -108,13 +111,14 @@ export const MatrixXSection: FC<MatrixXSectionProps> = ({
       return;
     }
 
+    isUpgradingRef.current = true;
     try {
       setIsUpgrading(true);
       setUpgradeError(null);
 
       // 1. Audit Crossover & Resolve Distribution from API
       const res = await fetch(
-        `/api/matrix/crossover-check?wallet=${publicKey.toBase58()}&level=${selectedLevel.level}`
+        `/api/matrix/crossover-check?wallet=${encodeURIComponent(publicKey.toBase58())}&level=${selectedLevel.level}`
       );
       const data = await res.json();
 
@@ -124,22 +128,24 @@ export const MatrixXSection: FC<MatrixXSectionProps> = ({
 
       const distribution = data.distribution;
 
-      // 2. Build Atomic On-Chain SPL Upgrade Transaction
-      let txSig = '';
-      try {
-        const transaction = await createAtomicLevelUpgradeTransaction({
-          connection,
-          payerWallet: publicKey,
-          tokenMint: new PublicKey(config.tokenMint),
-          distribution,
-          decimals: config.decimals,
-        });
+      // 2. Build, send, and confirm atomic on-chain SPL upgrade transaction (no fake fallback)
+      const prepared = await prepareAtomicLevelUpgradeTransaction({
+        connection,
+        payerWallet: publicKey,
+        tokenMint: new PublicKey(config.tokenMint),
+        distribution,
+        decimals: config.decimals,
+      });
 
-        txSig = await sendTransaction(transaction, connection);
-      } catch (chainErr: any) {
-        console.warn('Real on-chain send fallback for testing environment:', chainErr);
-        txSig = `sig_slot_${selectedLevel.level}_${Date.now()}`;
-      }
+      const txSig = await sendTransaction(prepared.transaction, connection, {
+        skipPreflight: false,
+        preflightCommitment: 'confirmed',
+      });
+      await confirmTransactionHttp({
+        connection,
+        signature: txSig,
+        lastValidBlockHeight: prepared.lastValidBlockHeight,
+      });
 
       // 3. Confirm with Server
       const confirmRes = await fetch('/api/matrix/activate-level', {
@@ -161,8 +167,9 @@ export const MatrixXSection: FC<MatrixXSectionProps> = ({
       onUpgradeSuccess?.();
     } catch (err: any) {
       console.error('Upgrade error:', err);
-      setUpgradeError(err.message || 'Upgrade transaction failed');
+      setUpgradeError(err?.message || 'Upgrade transaction cancelled or failed');
     } finally {
+      isUpgradingRef.current = false;
       setIsUpgrading(false);
     }
   };
@@ -294,18 +301,18 @@ export const MatrixXSection: FC<MatrixXSectionProps> = ({
           const isUnlocked = userActiveLevels.includes(lvl.level);
           const isNextInLine = lvl.level === nextLevelToUpgrade;
           const slotData = slotsDataMap[lvl.level] || (userProfile?.slotRecords?.[lvl.level] ? {
-            completedCycles: userProfile.slotRecords[lvl.level].completedCycles || 0,
-            filledCount: userProfile.slotRecords[lvl.level].filledCount || 0,
+            completedCycles: Number(userProfile.slotRecords[lvl.level].completedCycles || 0),
+            filledCount: Number(userProfile.slotRecords[lvl.level].filledCount || 0),
             partnersCount: userProfile.slotRecords[lvl.level].occupantIds?.length || 0,
-            totalEarned: (userProfile.slotRecords[lvl.level].filledCount || 0) * lvl.directReward,
+            totalEarned: 0,
             occupants: (userProfile.slotRecords[lvl.level].occupantIds || []).map((id: number, idx: number) => ({
               position: idx + 1,
               userId: id,
-              wallet: '6B7g...8k1a',
+              wallet: '',
               placementType: (idx === 0 ? 'direct' : 'spillover_above') as any,
-              rewardEarned: lvl.directReward,
-              timestamp: new Date().toISOString(),
-              txSignature: 'sig_onchain',
+              rewardEarned: 0,
+              timestamp: '',
+              txSignature: '',
             })),
           } : undefined);
 

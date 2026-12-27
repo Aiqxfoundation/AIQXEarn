@@ -1,7 +1,7 @@
 [package]
 name = "aiqx-matrix"
 version = "1.0.0"
-description = "AIQX Foundation Matrix Program — 14-Level Doubling Matrix, Permanent IDs, and Treasury Slot Accounting"
+description = "AIQX Foundation Matrix Program — 5-Tier Independent Matrix, Permanent IDs, Slot Reserve Vault, and Treasury Accounting"
 edition = "2021"
 
 [lib]

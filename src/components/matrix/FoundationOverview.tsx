@@ -15,7 +15,7 @@ import {
   ArrowUpRight,
   Database,
 } from 'lucide-react';
-import { MATRIX_LEVELS_CONFIG, OFFICIAL_TREASURY_WALLET, GENESIS_ROOT_WALLET } from '../../lib/referral-engine';
+import { MATRIX_LEVELS_CONFIG, OFFICIAL_TREASURY_WALLET } from '../../lib/referral-engine';
 import { AppConfig, formatAddress, getExplorerUrl } from '../../lib/solana';
 
 interface FoundationOverviewProps {
@@ -191,26 +191,9 @@ export const FoundationOverview: FC<FoundationOverviewProps> = ({
                 Permanent Root
               </span>
             </div>
-            <div className="flex items-center justify-between font-mono text-xs text-[#8B949E] break-all">
-              <span>{GENESIS_ROOT_WALLET}</span>
-              <div className="flex items-center space-x-1 ml-2 shrink-0">
-                <button
-                  onClick={() => copy(GENESIS_ROOT_WALLET, 'root')}
-                  className="p-1 rounded hover:bg-[#1E2533] text-[#8B949E] hover:text-white transition-colors cursor-pointer"
-                  title="Copy Genesis Address"
-                >
-                  {copiedRoot ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                </button>
-                <a
-                  href={getExplorerUrl(GENESIS_ROOT_WALLET, 'address', config.network)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="p-1 rounded hover:bg-[#1E2533] text-[#8B949E] hover:text-[#F5A623] transition-colors cursor-pointer"
-                  title="View on Solana Explorer"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              </div>
+            <div className="flex items-center justify-between font-mono text-xs text-[#8B949E]">
+              <span>Protected Root (ID #1)</span>
+              <span className="text-[11px] text-[#6E7681]">Hidden for owner privacy</span>
             </div>
           </div>
         </div>

@@ -1,4 +1,4 @@
-import React, { FC, useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { FC, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import {
   ExternalLink,
   Copy,
@@ -10,6 +10,7 @@ import {
   Search,
   X,
   ArrowUpRight,
+  ArrowLeft,
 } from 'lucide-react';
 import { UserRecord } from '../../lib/referral-engine';
 import { AppConfig, formatAddress, getExplorerUrl } from '../../lib/solana';
@@ -35,11 +36,15 @@ interface TeamPictureData {
     activeLevels: number[];
     maxActiveSlot: number;
     totalTeamCount: number;
+    allDepthTotalCount?: number;
     directPartnersCount: number;
   };
   directPartners: TeamMemberNode[];
+  thirdGenMembers?: TeamMemberNode[];
   metrics: {
     totalTeamCount: number;
+    allDepthTotalCount?: number;
+    deeperCount?: number;
     directCount: number;
     secondGenCount: number;
     thirdGenCount: number;
@@ -72,6 +77,7 @@ interface TotalTeamPictureProps {
   };
   onPreviewMemberId?: (id: number) => void;
   onNavigateToSlots?: () => void;
+  onBack?: () => void;
 }
 
 const formatJoinDate = (iso?: string): string => {
@@ -122,10 +128,12 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
   currentUser,
   referrals,
   onPreviewMemberId,
+  onBack,
 }) => {
   const [viewMode, setViewMode] = useState<'tree' | 'members'>('tree');
   const [lineFilter, setLineFilter] = useState<'all' | 'L1' | 'L2' | 'L3'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [viewedTarget, setViewedTarget] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [teamData, setTeamData] = useState<TeamPictureData | null>(null);
@@ -248,10 +256,17 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
     [applyTransform]
   );
 
-  const rootIdOrWallet = currentUser?.id ? String(currentUser.id) : currentUser?.wallet || '';
+  const defaultTarget = currentUser?.id ? String(currentUser.id) : currentUser?.wallet || '1';
+  const activeTarget = viewedTarget || defaultTarget;
 
-  const loadTeamData = useCallback(async () => {
-    if (!rootIdOrWallet) {
+  // Keep in sync when user switches wallet or previews a member from the global header
+  useEffect(() => {
+    setViewedTarget(null);
+  }, [currentUser?.id, currentUser?.wallet]);
+
+  const loadTeamData = useCallback(async (targetOverride?: string) => {
+    const target = (targetOverride ?? activeTarget).trim();
+    if (!target) {
       setTeamData(null);
       setSelectedMember(null);
       setLoading(false);
@@ -260,25 +275,43 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/team/picture/${encodeURIComponent(rootIdOrWallet)}`);
+      const res = await fetch(`/api/team/picture/${encodeURIComponent(target)}`);
       const data = await res.json();
       if (res.ok && data?.success) {
         setTeamData(data);
+        setSelectedMember(null);
       } else {
-        setError(data?.error || 'Unable to load network data.');
+        setError(data?.error || `Member "${target}" not found.`);
       }
     } catch {
       setError('Unable to reach server.');
     } finally {
       setLoading(false);
     }
-  }, [rootIdOrWallet]);
+  }, [activeTarget]);
 
   useEffect(() => {
-    setSelectedMember(null);
     setHasFitted(false);
     loadTeamData();
   }, [loadTeamData]);
+
+  const handleViewCommunity = useCallback((idOrWallet: string | number) => {
+    const trimmed = String(idOrWallet).trim();
+    if (!trimmed) return;
+    setViewedTarget(trimmed);
+    setLineFilter('all');
+    setSearchQuery('');
+    setSelectedMember(null);
+    setError(null);
+  }, []);
+
+  const handleResetToDefault = useCallback(() => {
+    setViewedTarget(null);
+    setLineFilter('all');
+    setSearchQuery('');
+    setSelectedMember(null);
+    setError(null);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -486,15 +519,35 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
     }
   };
 
-  // Real metrics (never fabricated)
-  const totalCount = teamData?.metrics.totalTeamCount ?? referrals.totalNetworkCount;
-  const directCount = teamData?.metrics.directCount ?? referrals.l1Count;
-  const secondGenCount = teamData?.metrics.secondGenCount ?? referrals.l2Count;
-  const thirdGenCount = teamData?.metrics.thirdGenCount ?? referrals.l3Count;
+  // Real metrics (strictly from teamData when loaded so any user's community is exact)
+  const isViewingPropUser = Boolean(
+    !viewedTarget && teamData && currentUser && teamData.rootUser.id === currentUser.id
+  );
+  const totalCount = teamData
+    ? teamData.metrics.totalTeamCount
+    : viewedTarget
+    ? 0
+    : referrals.totalNetworkCount;
+  const directCount = teamData
+    ? teamData.metrics.directCount
+    : viewedTarget
+    ? 0
+    : referrals.l1Count;
+  const secondGenCount = teamData
+    ? teamData.metrics.secondGenCount
+    : viewedTarget
+    ? 0
+    : referrals.l2Count;
+  const thirdGenCount = teamData
+    ? teamData.metrics.thirdGenCount
+    : viewedTarget
+    ? 0
+    : referrals.l3Count;
+  const deeperCount = teamData?.metrics.deeperCount ?? 0;
 
   const rootUser =
     teamData?.rootUser ??
-    (currentUser
+    (!viewedTarget && currentUser
       ? {
           id: currentUser.id || 0,
           wallet: currentUser.wallet,
@@ -508,65 +561,63 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
       : null);
 
   const directPartners = teamData?.directPartners ?? [];
+  const thirdGenMembers = teamData?.thirdGenMembers ?? [];
 
   const allRows = useMemo<MemberRow[]>(() => {
     const seen = new Set<number>();
     const rows: MemberRow[] = [];
 
-    const pushList = (list: UserRecord[] | undefined, line: 'L1' | 'L2' | 'L3', share: string) => {
-      if (!Array.isArray(list)) return;
-      for (const m of list) {
-        if (!m || typeof m.id !== 'number' || !m.wallet || seen.has(m.id)) continue;
-        seen.add(m.id);
-        rows.push({
-          id: m.id,
-          wallet: m.wallet,
-          line,
-          lineShare: share,
-          activeLevels: Array.isArray(m.activeLevels) ? m.activeLevels : [],
-          joinTime: m.joinTime || '',
-          sponsorId: m.sponsorId ?? null,
-        });
-      }
+    const pushMember = (
+      m: { id?: number; wallet?: string; activeLevels?: number[]; joinTime?: string; sponsorId?: number | null },
+      line: 'L1' | 'L2' | 'L3',
+      share: string
+    ) => {
+      if (!m || typeof m.id !== 'number' || seen.has(m.id)) return;
+      seen.add(m.id);
+      rows.push({
+        id: m.id,
+        wallet: m.wallet || '',
+        line,
+        lineShare: share,
+        activeLevels: Array.isArray(m.activeLevels) ? m.activeLevels : [],
+        joinTime: m.joinTime || '',
+        sponsorId: m.sponsorId ?? null,
+      });
     };
 
-    pushList(referrals.tree?.l1, 'L1', '50%');
-    pushList(referrals.tree?.l2, 'L2', '30%');
-    pushList(referrals.tree?.l3, 'L3', '5%');
-
     for (const d of directPartners) {
-      if (!seen.has(d.id)) {
-        seen.add(d.id);
-        rows.push({
-          id: d.id,
-          wallet: d.wallet,
-          line: 'L1',
-          lineShare: '50%',
-          activeLevels: Array.isArray(d.activeLevels) ? d.activeLevels : [],
-          joinTime: d.joinTime || '',
-          sponsorId: d.sponsorId ?? null,
-        });
-      }
+      pushMember(d, 'L1', '50%');
       if (Array.isArray(d.subDownlines)) {
         for (const sub of d.subDownlines) {
-          if (!seen.has(sub.id)) {
-            seen.add(sub.id);
-            rows.push({
-              id: sub.id,
-              wallet: sub.wallet,
-              line: 'L2',
-              lineShare: '30%',
-              activeLevels: Array.isArray(sub.activeLevels) ? sub.activeLevels : [],
-              joinTime: sub.joinTime || '',
-              sponsorId: sub.sponsorId ?? null,
-            });
+          pushMember(sub, 'L2', '30%');
+          if (Array.isArray(sub.subDownlines)) {
+            for (const l3 of sub.subDownlines) {
+              pushMember(l3, 'L3', '5%');
+            }
           }
         }
       }
     }
 
+    for (const l3 of thirdGenMembers) {
+      pushMember(l3, 'L3', '5%');
+    }
+
+    // Only merge prop referrals when viewing the active prop user (never pollute another user's view)
+    if (isViewingPropUser || (!teamData && !viewedTarget)) {
+      if (Array.isArray(referrals.tree?.l1)) {
+        for (const m of referrals.tree.l1) pushMember(m, 'L1', '50%');
+      }
+      if (Array.isArray(referrals.tree?.l2)) {
+        for (const m of referrals.tree.l2) pushMember(m, 'L2', '30%');
+      }
+      if (Array.isArray(referrals.tree?.l3)) {
+        for (const m of referrals.tree.l3) pushMember(m, 'L3', '5%');
+      }
+    }
+
     return rows.sort((a, b) => a.id - b.id);
-  }, [referrals.tree, directPartners]);
+  }, [referrals.tree, directPartners, thirdGenMembers, isViewingPropUser, teamData, viewedTarget]);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -577,33 +628,60 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
     });
   }, [allRows, lineFilter, searchQuery]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (viewMode !== 'tree' || !rootUser) return;
     if (loading && !teamData) return;
-    const raf = window.requestAnimationFrame(() => {
-      fitTreeToView(false);
-    });
-    return () => window.cancelAnimationFrame(raf);
+    fitTreeToView(false);
   }, [viewMode, rootUser?.id, teamData, loading, fitTreeToView]);
 
   const isInitialLoad = loading && !teamData;
 
   return (
-    <div className="py-2 sm:py-3">
+    <div className="py-2 sm:py-3 w-full">
       {/* SINGLE ARCHITECTURAL HAIRLINE CANVAS */}
-      <section className="rounded-2xl bg-[#0F131A] border border-[#1E2533] overflow-hidden">
+      <section className="w-full rounded-2xl bg-[#0F131A] border border-[#1E2533] overflow-hidden">
         {/* Band 1: Unified Header */}
-        <header className="px-5 sm:px-8 py-5 border-b border-[#1E2533] flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1 min-w-0">
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white leading-none">
-              Community
-            </h1>
-            <div className="text-xs text-[#7D8590] font-mono tabular-nums whitespace-nowrap">
-              {rootUser ? `ID ${rootUser.id}` : '—'}
-              <span aria-hidden="true" className="mx-2 text-[#364152]">/</span>
-              <span>
-                {allRows.length} member{allRows.length === 1 ? '' : 's'}
-              </span>
+        <header className="px-5 sm:px-8 py-4 min-h-[76px] sm:h-[76px] border-b border-[#1E2533] flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            {onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                aria-label="Back to Home"
+                className="w-8 h-8 rounded-lg bg-[#0B0E11] hover:bg-[#171D27] border border-[#1E2533] text-[#8B949E] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
+            <div className="space-y-1 min-w-0 flex-1">
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white leading-none">
+                Community
+              </h1>
+              <div className="text-xs text-[#7D8590] font-mono tabular-nums whitespace-nowrap truncate">
+                {rootUser ? `ID ${rootUser.id}` : '—'}
+                <span aria-hidden="true" className="mx-2 text-[#364152]">/</span>
+                <span>
+                  {totalCount} member{totalCount === 1 ? '' : 's'}
+                </span>
+                {deeperCount > 0 && (
+                  <>
+                    <span aria-hidden="true" className="mx-2 text-[#364152]">/</span>
+                    <span className="text-[#E6C07B]">+{deeperCount} beyond L3</span>
+                  </>
+                )}
+                {viewedTarget && currentUser?.id && rootUser?.id !== currentUser.id && (
+                  <>
+                    <span aria-hidden="true" className="mx-2 text-[#364152]">/</span>
+                    <button
+                      type="button"
+                      onClick={handleResetToDefault}
+                      className="text-[#F5A623] hover:text-amber-300 transition-colors cursor-pointer"
+                    >
+                      Back to ID {currentUser.id}
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           </div>
 
@@ -612,7 +690,7 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
               <button
                 type="button"
                 onClick={() => setViewMode('tree')}
-                className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60 ${
+                className={`w-[84px] text-center py-1.5 rounded-md text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60 ${
                   viewMode === 'tree'
                     ? 'bg-[#171D28] text-white'
                     : 'text-[#7D8590] hover:text-white'
@@ -623,7 +701,7 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
               <button
                 type="button"
                 onClick={() => setViewMode('members')}
-                className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60 ${
+                className={`w-[84px] text-center py-1.5 rounded-md text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60 ${
                   viewMode === 'members'
                     ? 'bg-[#171D28] text-white'
                     : 'text-[#7D8590] hover:text-white'
@@ -632,37 +710,38 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                 Members
               </button>
             </div>
-
-            <button
-              type="button"
-              onClick={loadTeamData}
-              disabled={loading}
-              aria-label="Refresh community"
-              className="w-9 h-9 rounded-lg bg-[#0B0E11] border border-[#1E2533] text-[#7D8590] hover:text-white hover:border-[#364152] inline-flex items-center justify-center transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#F5A623]' : ''}`} />
-            </button>
           </div>
         </header>
 
-        {/* Inline Error Strip */}
-        {error && (
-          <div
-            role="alert"
-            className="px-5 sm:px-8 py-3 bg-[#1F1417] border-b border-[#3D2229] flex items-center justify-between gap-3 text-xs text-rose-300"
-          >
-            <span>{error}</span>
-            <button
-              type="button"
-              onClick={loadTeamData}
-              className="text-white font-semibold hover:text-[#F5A623] transition-colors cursor-pointer shrink-0"
+        <div className="relative">
+          {/* Overlaid Error Strip (prevents KPI strip or viewport shift) */}
+          {error && (
+            <div
+              role="alert"
+              className="absolute top-0 inset-x-0 z-20 px-5 sm:px-8 py-2.5 bg-[#1F1417]/95 backdrop-blur-sm border-b border-[#3D2229] flex items-center justify-between gap-3 text-xs text-rose-300"
             >
-              Retry
-            </button>
-          </div>
-        )}
+              <span className="truncate">{error}</span>
+              <div className="flex items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => loadTeamData()}
+                  className="text-white font-semibold hover:text-[#F5A623] transition-colors cursor-pointer"
+                >
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setError(null)}
+                  aria-label="Dismiss error"
+                  className="text-rose-300/70 hover:text-white transition-colors cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
 
-        {/* Band 2: Clean 4-Column Typographic KPI Strip (60-30-10 Obsidian & Gold) */}
+          {/* Band 2: Clean 4-Column Typographic KPI Strip (60-30-10 Obsidian & Gold) */}
         <div className="grid grid-cols-2 lg:grid-cols-4 divide-x divide-y lg:divide-y-0 divide-[#1E2533] border-b border-[#1E2533] bg-[#0D1117]/60">
           <div className="px-5 sm:px-8 py-4 sm:py-5">
             <div className="text-[11px] font-medium text-[#7D8590]">Total</div>
@@ -697,14 +776,15 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
             VIEW 1: INTERACTIVE NETWORK TREE (Chart-Style Zoom & Pan)
            ══════════════════════════════════════════════════════════════════ */}
         {viewMode === 'tree' && (
-          <div>
-            {/* Minimal Zoom Controls Toolbar */}
-            <div className="px-5 sm:px-8 py-2.5 border-b border-[#1E2533] flex items-center justify-between gap-3 bg-[#0F131A]">
-              <span className="text-[11px] text-[#6E7681]">
-                Scroll or pinch to zoom, drag to pan
+          <div className="w-full">
+            {/* Minimal Zoom Controls Toolbar (strict shared height) */}
+            <div className="h-[56px] px-5 sm:px-8 border-b border-[#1E2533] flex items-center justify-between gap-3 bg-[#0F131A]">
+              <span className="text-[11px] text-[#6E7681] truncate min-w-0">
+                <span className="hidden sm:inline">Scroll or pinch to zoom, drag to pan</span>
+                <span className="sm:hidden">Pinch to zoom, drag to pan</span>
               </span>
 
-              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0B0E11] border border-[#1E2533]">
+              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0B0E11] border border-[#1E2533] shrink-0">
                 <button
                   type="button"
                   onClick={() => zoomFromCenter(1 / 1.35)}
@@ -758,7 +838,7 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
               }}
               onDoubleClick={handleCanvasDoubleClick}
               onClickCapture={handleCanvasClickCapture}
-              className={`relative bg-[#0B0E11] bg-[linear-gradient(to_right,#151B25_1px,transparent_1px),linear-gradient(to_bottom,#151B25_1px,transparent_1px)] bg-[size:48px_48px] overflow-hidden h-[460px] sm:h-[520px] select-none touch-none ${
+              className={`relative w-full bg-[#0B0E11] bg-[linear-gradient(to_right,#151B25_1px,transparent_1px),linear-gradient(to_bottom,#151B25_1px,transparent_1px)] bg-[size:48px_48px] overflow-hidden h-[460px] sm:h-[520px] select-none touch-none ${
                 isDragging ? 'cursor-grabbing' : 'cursor-grab'
               }`}
             >
@@ -807,7 +887,7 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                       <span className="text-[11px] font-medium text-[#F5A623]">Root</span>
                     </div>
                     <div className="mt-1 text-xs font-mono text-[#7D8590]">
-                      {formatAddress(rootUser.wallet)}
+                      {rootUser.wallet ? formatAddress(rootUser.wallet) : 'Protected'}
                     </div>
                     <div className="mt-3 pt-2.5 border-t border-[#232A38] flex items-center justify-between gap-3">
                       <TierBars activeLevels={rootUser.activeLevels || []} showCount />
@@ -913,6 +993,58 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                                             <TierBars activeLevels={sub.activeLevels || []} showCount />
                                           </div>
                                         </button>
+
+                                        {/* L3 Sub-downlines */}
+                                        {Array.isArray(sub.subDownlines) && sub.subDownlines.length > 0 && (
+                                          <>
+                                            <div aria-hidden="true" className="w-px h-6 bg-[#283142]" />
+                                            <div className="flex items-start justify-center gap-3 relative">
+                                              {sub.subDownlines.length > 1 && (
+                                                <div
+                                                  aria-hidden="true"
+                                                  className="absolute top-0 left-[72px] right-[72px] h-px bg-[#283142]"
+                                                />
+                                              )}
+                                              {sub.subDownlines.map((l3) => (
+                                                <div key={l3.id} className="flex flex-col items-center">
+                                                  {sub.subDownlines!.length > 1 && (
+                                                    <div aria-hidden="true" className="w-px h-4 bg-[#283142]" />
+                                                  )}
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      setSelectedMember({
+                                                        id: l3.id,
+                                                        wallet: l3.wallet,
+                                                        line: '3rd Line / 5%',
+                                                        activeLevels: l3.activeLevels || [],
+                                                        joinTime: l3.joinTime || '',
+                                                      })
+                                                    }
+                                                    className={`px-3.5 py-2 rounded-xl bg-[#0D1117] border transition-colors text-left min-w-[144px] cursor-pointer ${
+                                                      selectedMember?.id === l3.id
+                                                        ? 'border-[#F5A623]'
+                                                        : 'border-[#1A2130] hover:border-[#F5A623]/40'
+                                                    }`}
+                                                  >
+                                                    <div className="flex items-center justify-between gap-2">
+                                                      <span className="font-mono text-xs font-semibold text-white tabular-nums">
+                                                        ID {l3.id}
+                                                      </span>
+                                                      <span className="text-[10px] font-medium text-[#6E7681]">L3</span>
+                                                    </div>
+                                                    <div className="mt-1 text-[10px] font-mono text-[#6E7681]">
+                                                      {formatAddress(l3.wallet)}
+                                                    </div>
+                                                    <div className="mt-1.5 pt-1.5 border-t border-[#181E2B]">
+                                                      <TierBars activeLevels={l3.activeLevels || []} showCount />
+                                                    </div>
+                                                  </button>
+                                                </div>
+                                              ))}
+                                            </div>
+                                          </>
+                                        )}
                                       </div>
                                     ))}
                                   </div>
@@ -928,74 +1060,92 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                   )}
                 </div>
               )}
-            </div>
-
-            {/* Selected Member Hairline Inspector Bar */}
-            {selectedMember && (
-              <div className="px-5 sm:px-8 py-3.5 border-t border-[#1E2533] bg-[#131822] flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-                  <span className="font-mono font-bold text-white tabular-nums">
-                    ID {selectedMember.id}
-                  </span>
-                  <span aria-hidden="true" className="text-[#364152]">/</span>
-                  <span className="text-[#F5A623] font-medium">{selectedMember.line}</span>
-                  <span aria-hidden="true" className="text-[#364152]">/</span>
-                  <div className="inline-flex items-center gap-1.5 font-mono text-[#8B949E]">
-                    <span>{formatAddress(selectedMember.wallet)}</span>
-                    <button
-                      type="button"
-                      onClick={() => copyAddress(selectedMember.wallet)}
-                      aria-label="Copy wallet"
-                      className="hover:text-white transition-colors cursor-pointer"
-                    >
-                      {copiedWallet === selectedMember.wallet ? (
-                        <Check className="w-3.5 h-3.5 text-[#F5A623]" />
+              {/* Selected Member Hairline Inspector Bar (overlaid to prevent height shift) */}
+              {selectedMember && (
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  className="absolute bottom-0 inset-x-0 z-10 px-5 sm:px-8 py-3 border-t border-[#1E2533] bg-[#131822]/95 backdrop-blur-sm flex flex-wrap items-center justify-between gap-3 cursor-default"
+                >
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs min-w-0">
+                    <span className="font-mono font-bold text-white tabular-nums">
+                      ID {selectedMember.id}
+                    </span>
+                    <span aria-hidden="true" className="text-[#364152]">/</span>
+                    <span className="text-[#F5A623] font-medium">{selectedMember.line}</span>
+                    <span aria-hidden="true" className="text-[#364152]">/</span>
+                    <div className="inline-flex items-center gap-1.5 font-mono text-[#8B949E]">
+                      {selectedMember.wallet ? (
+                        <>
+                          <span>{formatAddress(selectedMember.wallet)}</span>
+                          <button
+                            type="button"
+                            onClick={() => copyAddress(selectedMember.wallet)}
+                            aria-label="Copy wallet"
+                            className="hover:text-white transition-colors cursor-pointer"
+                          >
+                            {copiedWallet === selectedMember.wallet ? (
+                              <Check className="w-3.5 h-3.5 text-[#F5A623]" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                          <a
+                            href={getExplorerUrl(selectedMember.wallet, 'address', config.network)}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label="View on Explorer"
+                            className="hover:text-[#F5A623] transition-colors"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        </>
                       ) : (
-                        <Copy className="w-3.5 h-3.5" />
+                        <span className="text-[#6E7681]">Protected</span>
                       )}
-                    </button>
-                    <a
-                      href={getExplorerUrl(selectedMember.wallet, 'address', config.network)}
-                      target="_blank"
-                      rel="noreferrer"
-                      aria-label="View on Explorer"
-                      className="hover:text-[#F5A623] transition-colors"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
+                    </div>
+                    {selectedMember.joinTime && (
+                      <>
+                        <span aria-hidden="true" className="text-[#364152] hidden sm:inline">/</span>
+                        <span className="text-[#7D8590] hidden sm:inline">
+                          {formatJoinDate(selectedMember.joinTime)}
+                        </span>
+                      </>
+                    )}
                   </div>
-                  {selectedMember.joinTime && (
-                    <>
-                      <span aria-hidden="true" className="text-[#364152] hidden sm:inline">/</span>
-                      <span className="text-[#7D8590] hidden sm:inline">
-                        {formatJoinDate(selectedMember.joinTime)}
-                      </span>
-                    </>
-                  )}
-                </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  {onPreviewMemberId && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    {rootUser && selectedMember.id !== rootUser.id && (
+                      <button
+                        type="button"
+                        onClick={() => handleViewCommunity(selectedMember.id)}
+                        className="px-3 py-1.5 rounded-lg bg-[#1C2331] hover:bg-[#263042] border border-[#2D3648] text-white font-semibold text-xs transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        Community
+                      </button>
+                    )}
+                    {onPreviewMemberId && (
+                      <button
+                        type="button"
+                        onClick={() => onPreviewMemberId(selectedMember.id)}
+                        className="px-3.5 py-1.5 rounded-lg bg-[#F5A623] hover:bg-[#E59917] text-[#0B0E11] font-bold text-xs inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <span>Inspect</span>
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => onPreviewMemberId(selectedMember.id)}
-                      className="px-3.5 py-1.5 rounded-lg bg-[#F5A623] hover:bg-[#E59917] text-[#0B0E11] font-bold text-xs inline-flex items-center gap-1 transition-colors cursor-pointer"
+                      onClick={() => setSelectedMember(null)}
+                      aria-label="Close inspector"
+                      className="p-1.5 rounded-lg text-[#7D8590] hover:text-white hover:bg-[#1C2331] transition-colors cursor-pointer"
                     >
-                      <span>Inspect</span>
-                      <ArrowUpRight className="w-3.5 h-3.5" />
+                      <X className="w-4 h-4" />
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setSelectedMember(null)}
-                    aria-label="Close inspector"
-                    className="p-1.5 rounded-lg text-[#7D8590] hover:text-white hover:bg-[#1C2331] transition-colors cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         )}
 
@@ -1003,16 +1153,16 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
             VIEW 2: HIGH-DENSITY MEMBERS TABLE
            ══════════════════════════════════════════════════════════════════ */}
         {viewMode === 'members' && (
-          <div>
-            {/* Filter & Search Bar */}
-            <div className="px-5 sm:px-8 py-3 border-b border-[#1E2533] flex flex-wrap items-center justify-between gap-3 bg-[#0F131A]">
-              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0B0E11] border border-[#1E2533]">
+          <div className="w-full">
+            {/* Filter & Search Bar (strict shared height matching Tree toolbar) */}
+            <div className="h-[56px] px-5 sm:px-8 border-b border-[#1E2533] flex items-center justify-between gap-3 bg-[#0F131A]">
+              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0B0E11] border border-[#1E2533] shrink-0">
                 {(['all', 'L1', 'L2', 'L3'] as const).map((tab) => (
                   <button
                     key={tab}
                     type="button"
                     onClick={() => setLineFilter(tab)}
-                    className={`px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`w-[44px] text-center py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                       lineFilter === tab
                         ? 'bg-[#171D28] text-white'
                         : 'text-[#7D8590] hover:text-white'
@@ -1023,7 +1173,7 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                 ))}
               </div>
 
-              <div className="relative w-full sm:w-60">
+              <div className="relative flex-1 max-w-[160px] sm:flex-none sm:w-60 sm:max-w-none min-w-0">
                 <Search className="w-3.5 h-3.5 text-[#5C6678] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
@@ -1036,9 +1186,9 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
               </div>
             </div>
 
-            <div className="overflow-x-auto">
+            <div className="w-full h-[460px] sm:h-[520px] overflow-auto bg-[#0F131A]">
               {isInitialLoad ? (
-                <div className="divide-y divide-[#1E2533]">
+                <div className="h-full divide-y divide-[#1E2533]">
                   {[0, 1, 2, 3].map((i) => (
                     <div key={i} className="h-12 px-5 sm:px-8 flex items-center justify-between">
                       <div className="h-3 w-48 rounded bg-[#1A2130] animate-pulse" />
@@ -1047,19 +1197,27 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                   ))}
                 </div>
               ) : filteredRows.length === 0 ? (
-                <div className="px-6 py-14 text-center text-xs text-[#7D8590]">
+                <div className="w-full h-full flex items-center justify-center px-6 text-center text-xs text-[#7D8590]">
                   {allRows.length === 0 ? 'No community members yet.' : 'No members match your filter.'}
                 </div>
               ) : (
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-[#1E2533] text-[11px] font-medium text-[#7D8590] bg-[#0D1117]/40">
+                <table className="w-full min-w-[780px] table-fixed text-left border-collapse">
+                  <colgroup>
+                    <col className="w-[10%]" />
+                    <col className="w-[14%]" />
+                    <col className="w-[26%]" />
+                    <col className="w-[14%]" />
+                    <col className="w-[15%]" />
+                    <col className="w-[21%]" />
+                  </colgroup>
+                  <thead className="sticky top-0 z-10 bg-[#0D1117]">
+                    <tr className="border-b border-[#1E2533] text-[11px] font-medium text-[#7D8590]">
                       <th className="py-3 px-5 sm:px-8">ID</th>
                       <th className="py-3 px-4">Line</th>
                       <th className="py-3 px-4">Wallet</th>
                       <th className="py-3 px-4">Tiers</th>
                       <th className="py-3 px-4 text-right">Joined</th>
-                      <th className="py-3 px-5 sm:px-8 text-right">Profile</th>
+                      <th className="py-3 px-5 sm:px-8 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#1E2533] text-xs">
@@ -1069,7 +1227,14 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                         className="h-12 hover:bg-[#131822] transition-colors"
                       >
                         <td className="py-3 px-5 sm:px-8 font-mono font-semibold text-white tabular-nums">
-                          {row.id}
+                          <button
+                            type="button"
+                            onClick={() => handleViewCommunity(row.id)}
+                            title={`View ID ${row.id}'s total community`}
+                            className="hover:text-[#F5A623] transition-colors cursor-pointer"
+                          >
+                            {row.id}
+                          </button>
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
                           <span
@@ -1088,28 +1253,34 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                         </td>
                         <td className="py-3 px-4 font-mono text-[#8B949E] whitespace-nowrap">
                           <div className="inline-flex items-center gap-2">
-                            <span>{formatAddress(row.wallet)}</span>
-                            <button
-                              type="button"
-                              onClick={() => copyAddress(row.wallet)}
-                              aria-label="Copy wallet"
-                              className="text-[#5C6678] hover:text-white transition-colors cursor-pointer"
-                            >
-                              {copiedWallet === row.wallet ? (
-                                <Check className="w-3.5 h-3.5 text-[#F5A623]" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                            <a
-                              href={getExplorerUrl(row.wallet, 'address', config.network)}
-                              target="_blank"
-                              rel="noreferrer"
-                              aria-label="View on Explorer"
-                              className="text-[#5C6678] hover:text-[#F5A623] transition-colors"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                            </a>
+                            {row.wallet ? (
+                              <>
+                                <span>{formatAddress(row.wallet)}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => copyAddress(row.wallet)}
+                                  aria-label="Copy wallet"
+                                  className="text-[#5C6678] hover:text-white transition-colors cursor-pointer"
+                                >
+                                  {copiedWallet === row.wallet ? (
+                                    <Check className="w-3.5 h-3.5 text-[#F5A623]" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                                <a
+                                  href={getExplorerUrl(row.wallet, 'address', config.network)}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  aria-label="View on Explorer"
+                                  className="text-[#5C6678] hover:text-[#F5A623] transition-colors"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                </a>
+                              </>
+                            ) : (
+                              <span className="text-[#6E7681]">Protected</span>
+                            )}
                           </div>
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
@@ -1119,18 +1290,25 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                           {formatJoinDate(row.joinTime)}
                         </td>
                         <td className="py-3 px-5 sm:px-8 text-right whitespace-nowrap">
-                          {onPreviewMemberId ? (
+                          <div className="inline-flex items-center gap-3">
                             <button
                               type="button"
-                              onClick={() => onPreviewMemberId(row.id)}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-[#F5A623] hover:text-amber-300 transition-colors cursor-pointer"
+                              onClick={() => handleViewCommunity(row.id)}
+                              className="text-xs font-medium text-[#C9D1D9] hover:text-white transition-colors cursor-pointer"
                             >
-                              <span>Inspect</span>
-                              <ArrowUpRight className="w-3.5 h-3.5" />
+                              Team
                             </button>
-                          ) : (
-                            <span className="text-[#4C5566]">—</span>
-                          )}
+                            {onPreviewMemberId && (
+                              <button
+                                type="button"
+                                onClick={() => onPreviewMemberId(row.id)}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-[#F5A623] hover:text-amber-300 transition-colors cursor-pointer"
+                              >
+                                <span>Inspect</span>
+                                <ArrowUpRight className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1140,6 +1318,7 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
             </div>
           </div>
         )}
+        </div>
       </section>
     </div>
   );

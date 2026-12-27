@@ -1,14 +1,15 @@
 [toolchain]
+anchor_version = "0.30.1"
 
 [features]
 resolution = true
 skip-lint = false
 
 [programs.mainnet]
-aiqx_matrix = "AIQXmatr1x11111111111111111111111111111111"
+aiqx_matrix = "AiqxMatrix1111111111111111111111111111111111"
 
 [programs.localnet]
-aiqx_matrix = "AIQXmatr1x11111111111111111111111111111111"
+aiqx_matrix = "AiqxMatrix1111111111111111111111111111111111"
 
 [registry]
 url = "https://api.apr.dev"

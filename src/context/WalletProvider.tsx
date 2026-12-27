@@ -14,8 +14,8 @@ import {
 import { WalletModalProvider } from '@solana/wallet-adapter-react-ui';
 import { PhantomWalletAdapter } from '@solana/wallet-adapter-phantom';
 import { SolflareWalletAdapter } from '@solana/wallet-adapter-solflare';
-import { UnsafeBurnerWalletAdapter } from '@solana/wallet-adapter-unsafe-burner';
 import { WalletError, WalletNotReadyError, WalletConnectionError } from '@solana/wallet-adapter-base';
+import { getDefaultRpcProxyUrl } from '../lib/solana';
 import '@solana/wallet-adapter-react-ui/styles.css';
 
 interface WalletNoticeContextValue {
@@ -37,34 +37,40 @@ interface Props {
   rpcUrl?: string;
 }
 
-export const WalletProvider: FC<Props> = ({
-  children,
-  rpcUrl = 'https://api.devnet.solana.com',
-}) => {
-  const endpoint = useMemo(() => rpcUrl, [rpcUrl]);
+export const WalletProvider: FC<Props> = ({ children, rpcUrl }) => {
+  // Always default to same-origin server RPC proxy so network matches backend (no devnet/mainnet split)
+  // and paid RPC keys remain strictly server-side.
+  const endpoint = useMemo(() => rpcUrl || getDefaultRpcProxyUrl(), [rpcUrl]);
   const [notice, setNotice] = useState<string | null>(null);
 
   const clearNotice = useCallback(() => setNotice(null), []);
   const showNotice = useCallback((msg: string) => setNotice(msg), []);
 
-  // Supported Wallets: Phantom, Solflare, and Sandbox / Burner Wallet for extension-less previews
+  // Only real Solana wallet adapters (no fake/burner preview wallets)
   const wallets = useMemo(
     () => [
       new PhantomWalletAdapter(),
       new SolflareWalletAdapter(),
-      new UnsafeBurnerWalletAdapter(),
     ],
     []
   );
 
-  // Error handling to prevent uncaught exceptions on missing extensions or denied local network access
+  // Use HTTP-only polling via proxy; disable WS endpoint attempts against /api/rpc
+  const connectionConfig = useMemo(
+    () => ({
+      commitment: 'confirmed' as const,
+      confirmTransactionInitialTimeout: 60_000,
+    }),
+    []
+  );
+
   const onError = useCallback((error: WalletError, adapter?: any) => {
     const adapterName = adapter?.name || 'Wallet';
     console.warn(`[AIQX Wallet] Handled ${error.name} from ${adapterName}:`, error.message);
 
     if (error.name === 'WalletNotReadyError' || error instanceof WalletNotReadyError) {
       setNotice(
-        `${adapterName} extension was not detected. Please install ${adapterName} from their official website, or select the "Burner Wallet" option to test immediately in this preview.`
+        `${adapterName} extension was not detected. Please install ${adapterName} from their official website to connect.`
       );
       return;
     }
@@ -72,7 +78,7 @@ export const WalletProvider: FC<Props> = ({
     if (error.name === 'WalletConnectionError' || error instanceof WalletConnectionError) {
       if (error.message.includes('Local Network Access') || error.message.includes('permission denied')) {
         setNotice(
-          'Local Network Access was restricted by the browser environment. Use the "Burner Wallet" option to connect and test without local network dependencies.'
+          'Browser local network access was blocked. Allow wallet extension access or open the app in a standard browser tab.'
         );
       } else {
         setNotice(`${adapterName} connection request was cancelled or declined.`);
@@ -80,13 +86,12 @@ export const WalletProvider: FC<Props> = ({
       return;
     }
 
-    // Default notification for other wallet errors
     setNotice(error.message || 'An error occurred while connecting to the wallet.');
   }, []);
 
   return (
     <WalletNoticeContext.Provider value={{ notice, clearNotice, showNotice }}>
-      <ConnectionProvider endpoint={endpoint}>
+      <ConnectionProvider endpoint={endpoint} config={connectionConfig}>
         <SolanaWalletProvider
           wallets={wallets}
           autoConnect={false}

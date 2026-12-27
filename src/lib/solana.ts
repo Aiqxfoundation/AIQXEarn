@@ -14,12 +14,15 @@ import {
 import {
   ReferralDistribution,
   LevelUpgradeDistribution,
+  SlotRecycleDistribution,
   OFFICIAL_TREASURY_WALLET,
   GENESIS_ROOT_WALLET,
 } from './referral-engine';
+import { dedupedFetchJson } from './fetchGuard';
 
 export interface AppConfig {
   rpcUrl: string;
+  rpcProxyPath?: string;
   tokenMint: string;
   systemWallet: string;
   treasuryWallet: string;
@@ -33,6 +36,12 @@ export interface AppConfig {
   totalLevels?: number;
 }
 
+export interface PreparedTransaction {
+  transaction: Transaction;
+  blockhash: string;
+  lastValidBlockHeight: number;
+}
+
 export const OFFICIAL_AIQX_MINT = 'AiqxkvBcvugexLRRxFXBYxT5ekcrSb9noosq3VqBTRFD';
 export { OFFICIAL_TREASURY_WALLET };
 export const RAYDIUM_SWAP_BUY_URL = 'https://raydium.io/swap/?inputMint=sol&outputMint=AiqxkvBcvugexLRRxFXBYxT5ekcrSb9noosq3VqBTRFD';
@@ -40,20 +49,42 @@ export const RAYDIUM_SWAP_SELL_URL = 'https://raydium.io/swap/?inputMint=AiqxkvB
 export const DEXSCREENER_URL = 'https://dexscreener.com/solana/AiqxkvBcvugexLRRxFXBYxT5ekcrSb9noosq3VqBTRFD';
 export const GECKOTERMINAL_URL = 'https://www.geckoterminal.com/solana/tokens/AiqxkvBcvugexLRRxFXBYxT5ekcrSb9noosq3VqBTRFD';
 
+export function getDefaultRpcProxyUrl(): string {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}/api/rpc`;
+  }
+  return 'https://api.mainnet-beta.solana.com';
+}
+
 export const DEFAULT_CONFIG: AppConfig = {
-  rpcUrl: 'https://api.mainnet-beta.solana.com',
+  rpcUrl: '',
+  rpcProxyPath: '/api/rpc',
   tokenMint: OFFICIAL_AIQX_MINT,
   systemWallet: OFFICIAL_TREASURY_WALLET,
   treasuryWallet: OFFICIAL_TREASURY_WALLET,
-  genesisWallet: GENESIS_ROOT_WALLET,
+  genesisWallet: '',
   totalTokenSupply: 4500000,
   decimals: 6,
   joiningFee: 100,
   network: 'mainnet-beta',
   programName: 'AIQX Independent Slots Matrix',
-  totalSlots: 12,
-  totalLevels: 12,
+  totalSlots: 5,
+  totalLevels: 5,
 };
+
+/**
+ * Validates that a signature string looks like a real Solana base58 transaction signature
+ * (never renders Explorer links for empty or legacy placeholder strings).
+ */
+export function isLikelySolanaSignature(signature?: string | null): boolean {
+  if (!signature || typeof signature !== 'string') return false;
+  const trimmed = signature.trim();
+  if (trimmed.length < 32 || trimmed.length > 100) return false;
+  if (trimmed.startsWith('tx_spl_') || trimmed.startsWith('sig_') || trimmed.startsWith('devnet_sig_') || trimmed.startsWith('preview_sig_')) {
+    return false;
+  }
+  return /^[1-9A-HJ-NP-Za-km-z]+$/.test(trimmed);
+}
 
 /**
  * Shortens a Solana Base58 public key for clean display
@@ -74,6 +105,35 @@ export function getExplorerUrl(
 ): string {
   const base = `https://explorer.solana.com/${type}/${identifier}`;
   return network === 'devnet' ? `${base}?cluster=devnet` : base;
+}
+
+/**
+ * Fetches both SOL and AIQX balances via the single-flight, TTL-cached server proxy
+ * (1 request instead of 2 direct browser RPC calls).
+ */
+export async function fetchWalletBalancesViaApi(
+  walletAddress: string,
+  options?: { force?: boolean; signal?: AbortSignal }
+): Promise<{ solBalance: number; aiqxBalance: number; cached: boolean }> {
+  const query = options?.force ? '?refresh=1' : '';
+  const url = `/api/solana/balances/${encodeURIComponent(walletAddress)}${query}`;
+  const { ok, data } = await dedupedFetchJson<{
+    success: boolean;
+    solBalance: number;
+    aiqxBalance: number;
+    cached?: boolean;
+    error?: string;
+  }>(url, { signal: options?.signal });
+
+  if (!ok || !data?.success) {
+    throw new Error(data?.error || 'Unable to load wallet balances from RPC proxy.');
+  }
+
+  return {
+    solBalance: Number(data.solBalance) || 0,
+    aiqxBalance: Number(data.aiqxBalance) || 0,
+    cached: Boolean(data.cached),
+  };
 }
 
 /**
@@ -120,22 +180,133 @@ export async function fetchTokenBalance(
   }
 }
 
+function appendSplTransferInstructions(params: {
+  transaction: Transaction;
+  payerWallet: PublicKey;
+  senderAta: PublicKey;
+  tokenMint: PublicKey;
+  recipientAddress: string;
+  aiqxAmount: number;
+  decimals: number;
+}) {
+  const { transaction, payerWallet, senderAta, tokenMint, recipientAddress, aiqxAmount, decimals } = params;
+  if (aiqxAmount <= 0) return;
+
+  const recipientPubkey = new PublicKey(recipientAddress);
+  const recipientAta = getAssociatedTokenAddressSync(
+    tokenMint,
+    recipientPubkey,
+    false,
+    TOKEN_PROGRAM_ID,
+    ASSOCIATED_TOKEN_PROGRAM_ID
+  );
+
+  transaction.add(
+    createAssociatedTokenAccountIdempotentInstruction(
+      payerWallet,
+      recipientAta,
+      recipientPubkey,
+      tokenMint,
+      TOKEN_PROGRAM_ID,
+      ASSOCIATED_TOKEN_PROGRAM_ID
+    )
+  );
+
+  const rawAmount = BigInt(Math.round(aiqxAmount * 10 ** decimals));
+  transaction.add(
+    createTransferInstruction(
+      senderAta,
+      recipientAta,
+      payerWallet,
+      rawAmount,
+      [],
+      TOKEN_PROGRAM_ID
+    )
+  );
+}
+
 /**
- * Creates an atomic Solana SPL Token transaction that distributes the 100 AIQX joining fee:
- * - Creates recipient ATAs if they don't already exist (idempotent instruction)
- * - Transfers 50 AIQX to L1
- * - Transfers 30 AIQX to L2 (or Treasury/System if L2 is absent)
- * - Transfers 5 AIQX to L3 (or Treasury/System if L3 is absent)
- * - Transfers 15 AIQX Slot Activation Fee STRICTLY to Treasury Wallet
+ * HTTP-only confirmation polling using getSignatureStatuses + getBlockHeight.
+ * Works cleanly behind /api/rpc without WebSocket errors, handles blockhash expiry
+ * deterministically, and performs one final status check before reporting expiry.
  */
-export async function createAtomicJoiningTransaction(params: {
+export async function confirmTransactionHttp(params: {
+  connection: Connection;
+  signature: string;
+  lastValidBlockHeight: number;
+  pollIntervalMs?: number;
+  timeoutMs?: number;
+}): Promise<void> {
+  const {
+    connection,
+    signature,
+    lastValidBlockHeight,
+    pollIntervalMs = 2_000,
+    timeoutMs = 90_000,
+  } = params;
+
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() < deadline) {
+    const statusResp = await connection.getSignatureStatuses([signature], {
+      searchTransactionHistory: false,
+    });
+    const status = statusResp.value[0];
+
+    if (status) {
+      if (status.err) {
+        throw new Error(`Transaction failed on-chain: ${JSON.stringify(status.err)}`);
+      }
+      if (
+        status.confirmationStatus === 'confirmed' ||
+        status.confirmationStatus === 'finalized'
+      ) {
+        return;
+      }
+    }
+
+    const currentBlockHeight = Number(await connection.getBlockHeight('confirmed'));
+    if (currentBlockHeight > lastValidBlockHeight) {
+      // One final check against history before declaring expiry
+      const finalCheck = await connection.getSignatureStatuses([signature], {
+        searchTransactionHistory: true,
+      });
+      const finalStatus = finalCheck.value[0];
+      if (finalStatus && !finalStatus.err && (finalStatus.confirmationStatus === 'confirmed' || finalStatus.confirmationStatus === 'finalized')) {
+        return;
+      }
+      if (finalStatus?.err) {
+        throw new Error(`Transaction failed on-chain: ${JSON.stringify(finalStatus.err)}`);
+      }
+      throw new Error('Transaction blockhash expired before confirmation. Check your wallet before retrying.');
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+  }
+
+  // Final status check on timeout
+  const lastCheck = await connection.getSignatureStatuses([signature], {
+    searchTransactionHistory: true,
+  });
+  const lastStatus = lastCheck.value[0];
+  if (lastStatus && !lastStatus.err && (lastStatus.confirmationStatus === 'confirmed' || lastStatus.confirmationStatus === 'finalized')) {
+    return;
+  }
+  throw new Error('Confirmation timed out. Please verify the transaction status in your wallet before retrying.');
+}
+
+/**
+ * Prepares an atomic Solana SPL Token joining transaction along with the exact
+ * blockhash and lastValidBlockHeight used to build it.
+ */
+export async function prepareAtomicJoiningTransaction(params: {
   connection: Connection;
   joiningWallet: PublicKey;
   tokenMint: PublicKey;
   distribution: ReferralDistribution;
   treasuryWallet?: string;
   decimals?: number;
-}): Promise<Transaction> {
+}): Promise<PreparedTransaction> {
   const {
     connection,
     joiningWallet,
@@ -145,8 +316,6 @@ export async function createAtomicJoiningTransaction(params: {
     decimals = 6,
   } = params;
   const transaction = new Transaction();
-
-  // Sender's Associated Token Account
   const senderAta = getAssociatedTokenAddressSync(
     tokenMint,
     joiningWallet,
@@ -155,77 +324,75 @@ export async function createAtomicJoiningTransaction(params: {
     ASSOCIATED_TOKEN_PROGRAM_ID
   );
 
-  const addTransfer = (recipientAddress: string, aiqxAmount: number) => {
-    if (aiqxAmount <= 0) return;
-    const recipientPubkey = new PublicKey(recipientAddress);
-    const recipientAta = getAssociatedTokenAddressSync(
-      tokenMint,
-      recipientPubkey,
-      false,
-      TOKEN_PROGRAM_ID,
-      ASSOCIATED_TOKEN_PROGRAM_ID
-    );
+  appendSplTransferInstructions({
+    transaction,
+    payerWallet: joiningWallet,
+    senderAta,
+    tokenMint,
+    recipientAddress: distribution.l1Wallet,
+    aiqxAmount: distribution.l1Amount,
+    decimals,
+  });
+  appendSplTransferInstructions({
+    transaction,
+    payerWallet: joiningWallet,
+    senderAta,
+    tokenMint,
+    recipientAddress: distribution.l2Wallet,
+    aiqxAmount: distribution.l2Amount,
+    decimals,
+  });
+  appendSplTransferInstructions({
+    transaction,
+    payerWallet: joiningWallet,
+    senderAta,
+    tokenMint,
+    recipientAddress: distribution.l3Wallet,
+    aiqxAmount: distribution.l3Amount,
+    decimals,
+  });
 
-    transaction.add(
-      createAssociatedTokenAccountIdempotentInstruction(
-        joiningWallet,
-        recipientAta,
-        recipientPubkey,
-        tokenMint,
-        TOKEN_PROGRAM_ID,
-        ASSOCIATED_TOKEN_PROGRAM_ID
-      )
-    );
-
-    const rawAmount = BigInt(Math.round(aiqxAmount * (10 ** decimals)));
-    transaction.add(
-      createTransferInstruction(
-        senderAta,
-        recipientAta,
-        joiningWallet,
-        rawAmount,
-        [],
-        TOKEN_PROGRAM_ID
-      )
-    );
-  };
-
-  // Add L1 transfer (50 AIQX)
-  addTransfer(distribution.l1Wallet, distribution.l1Amount);
-
-  // Add L2 transfer (30 AIQX to L2 or Treasury reserve)
-  addTransfer(distribution.l2Wallet, distribution.l2Amount);
-
-  // Add L3 transfer (5 AIQX to L3 or Treasury reserve)
-  addTransfer(distribution.l3Wallet, distribution.l3Amount);
-
-  // Add Slot Activation Fee (15 AIQX)
   if (distribution.slotActivationAmount > 0) {
-    addTransfer(treasuryWallet, distribution.slotActivationAmount);
+    appendSplTransferInstructions({
+      transaction,
+      payerWallet: joiningWallet,
+      senderAta,
+      tokenMint,
+      recipientAddress: treasuryWallet,
+      aiqxAmount: distribution.slotActivationAmount,
+      decimals,
+    });
   }
 
-  const { blockhash } = await connection.getLatestBlockhash('confirmed');
+  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+  const validBlockHeight = Number(lastValidBlockHeight);
   transaction.recentBlockhash = blockhash;
+  transaction.lastValidBlockHeight = validBlockHeight;
   transaction.feePayer = joiningWallet;
 
-  return transaction;
+  return { transaction, blockhash, lastValidBlockHeight: validBlockHeight };
+}
+
+export async function createAtomicJoiningTransaction(
+  params: Parameters<typeof prepareAtomicJoiningTransaction>[0]
+): Promise<Transaction> {
+  const prepared = await prepareAtomicJoiningTransaction(params);
+  return prepared.transaction;
 }
 
 /**
- * Creates an atomic Solana SPL Token transaction for Matrix Level upgrade (Levels 2-14):
- * - Slot activation fee transfers strictly to Treasury (2SSHcFVHfiCdxYUyBwBWzULaAjQbixujKZCSKwwT8n1o)
- * - Commission amounts transfer directly to qualified uplines or crossover split recipients
+ * Prepares an atomic Solana SPL Token transaction for Matrix Level upgrade
+ * along with its exact blockhash and lastValidBlockHeight.
  */
-export async function createAtomicLevelUpgradeTransaction(params: {
+export async function prepareAtomicLevelUpgradeTransaction(params: {
   connection: Connection;
   payerWallet: PublicKey;
   tokenMint: PublicKey;
   distribution: LevelUpgradeDistribution;
   decimals?: number;
-}): Promise<Transaction> {
+}): Promise<PreparedTransaction> {
   const { connection, payerWallet, tokenMint, distribution, decimals = 6 } = params;
   const transaction = new Transaction();
-
   const senderAta = getAssociatedTokenAddressSync(
     tokenMint,
     payerWallet,
@@ -234,52 +401,107 @@ export async function createAtomicLevelUpgradeTransaction(params: {
     ASSOCIATED_TOKEN_PROGRAM_ID
   );
 
-  const addTransfer = (recipientAddress: string, aiqxAmount: number) => {
-    if (aiqxAmount <= 0) return;
-    const recipientPubkey = new PublicKey(recipientAddress);
-    const recipientAta = getAssociatedTokenAddressSync(
-      tokenMint,
-      recipientPubkey,
-      false,
-      TOKEN_PROGRAM_ID,
-      ASSOCIATED_TOKEN_PROGRAM_ID
-    );
+  appendSplTransferInstructions({
+    transaction,
+    payerWallet,
+    senderAta,
+    tokenMint,
+    recipientAddress: distribution.treasuryWallet,
+    aiqxAmount: distribution.slotActivationFee,
+    decimals,
+  });
 
-    transaction.add(
-      createAssociatedTokenAccountIdempotentInstruction(
-        payerWallet,
-        recipientAta,
-        recipientPubkey,
-        tokenMint,
-        TOKEN_PROGRAM_ID,
-        ASSOCIATED_TOKEN_PROGRAM_ID
-      )
-    );
-
-    const rawAmount = BigInt(Math.round(aiqxAmount * (10 ** decimals)));
-    transaction.add(
-      createTransferInstruction(
-        senderAta,
-        recipientAta,
-        payerWallet,
-        rawAmount,
-        [],
-        TOKEN_PROGRAM_ID
-      )
-    );
-  };
-
-  // 1. Slot Activation Fee -> STRICTLY to Treasury Wallet
-  addTransfer(distribution.treasuryWallet, distribution.slotActivationFee);
-
-  // 2. Commission distributions to eligible uplines / crossover split recipients
   for (const r of distribution.recipients) {
-    addTransfer(r.wallet, r.amount);
+    appendSplTransferInstructions({
+      transaction,
+      payerWallet,
+      senderAta,
+      tokenMint,
+      recipientAddress: r.wallet,
+      aiqxAmount: r.amount,
+      decimals,
+    });
   }
 
-  const { blockhash } = await connection.getLatestBlockhash('confirmed');
+  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+  const validBlockHeight = Number(lastValidBlockHeight);
   transaction.recentBlockhash = blockhash;
+  transaction.lastValidBlockHeight = validBlockHeight;
   transaction.feePayer = payerWallet;
 
-  return transaction;
+  return { transaction, blockhash, lastValidBlockHeight: validBlockHeight };
+}
+
+export async function createAtomicLevelUpgradeTransaction(
+  params: Parameters<typeof prepareAtomicLevelUpgradeTransaction>[0]
+): Promise<Transaction> {
+  const prepared = await prepareAtomicLevelUpgradeTransaction(params);
+  return prepared.transaction;
+}
+
+/**
+ * Prepares an atomic Solana SPL Token transaction for Same-Level Slot Recycling
+ * along with its exact blockhash and lastValidBlockHeight.
+ */
+export async function prepareAtomicSlotRecycleTransaction(params: {
+  connection: Connection;
+  payerWallet: PublicKey;
+  tokenMint: PublicKey;
+  distribution: SlotRecycleDistribution;
+  decimals?: number;
+}): Promise<PreparedTransaction> {
+  const { connection, payerWallet, tokenMint, distribution, decimals = 6 } = params;
+  const transaction = new Transaction();
+  const senderAta = getAssociatedTokenAddressSync(
+    tokenMint,
+    payerWallet,
+    false,
+    TOKEN_PROGRAM_ID,
+    ASSOCIATED_TOKEN_PROGRAM_ID
+  );
+
+  appendSplTransferInstructions({
+    transaction,
+    payerWallet,
+    senderAta,
+    tokenMint,
+    recipientAddress: distribution.eligibleUpline.wallet,
+    aiqxAmount: distribution.eligibleUpline.amount,
+    decimals,
+  });
+  appendSplTransferInstructions({
+    transaction,
+    payerWallet,
+    senderAta,
+    tokenMint,
+    recipientAddress: distribution.treasury.wallet,
+    aiqxAmount: distribution.treasury.amount,
+    decimals,
+  });
+  for (const leader of distribution.downlineLeaders) {
+    appendSplTransferInstructions({
+      transaction,
+      payerWallet,
+      senderAta,
+      tokenMint,
+      recipientAddress: leader.wallet,
+      aiqxAmount: leader.amount,
+      decimals,
+    });
+  }
+
+  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+  const validBlockHeight = Number(lastValidBlockHeight);
+  transaction.recentBlockhash = blockhash;
+  transaction.lastValidBlockHeight = validBlockHeight;
+  transaction.feePayer = payerWallet;
+
+  return { transaction, blockhash, lastValidBlockHeight: validBlockHeight };
+}
+
+export async function createAtomicSlotRecycleTransaction(
+  params: Parameters<typeof prepareAtomicSlotRecycleTransaction>[0]
+): Promise<Transaction> {
+  const prepared = await prepareAtomicSlotRecycleTransaction(params);
+  return prepared.transaction;
 }

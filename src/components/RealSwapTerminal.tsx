@@ -184,10 +184,10 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
     poolMetrics.feeRate !== null ? `${(poolMetrics.feeRate * 100).toFixed(2)}%` : null;
 
   return (
-    <div className="h-full rounded-xl bg-[#11161E] border border-[#1E2533] p-5 flex flex-col justify-between gap-4">
+    <div className="relative h-full min-h-[500px] lg:min-h-0 rounded-xl bg-[#11161E] border border-[#1E2533] p-5 flex flex-col justify-between gap-4">
       <div className="space-y-4">
         {/* Header: Segmented Buy/Sell & Utilities */}
-        <div className="flex items-center justify-between gap-3">
+        <div className="relative flex items-center justify-between gap-3">
           <div className="inline-flex rounded-lg bg-[#0B0E11] p-0.5 border border-[#1E2533]">
             <button
               type="button"
@@ -195,7 +195,7 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
                 setSwapError(null);
                 setMode('buy');
               }}
-              className={`px-4 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+              className={`w-[68px] text-center py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                 mode === 'buy'
                   ? 'bg-[#1D2533] text-emerald-400'
                   : 'text-[#8B949E] hover:text-white'
@@ -209,7 +209,7 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
                 setSwapError(null);
                 setMode('sell');
               }}
-              className={`px-5 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+              className={`w-[68px] text-center py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                 mode === 'sell'
                   ? 'bg-[#1D2533] text-rose-400'
                   : 'text-[#8B949E] hover:text-white'
@@ -245,47 +245,47 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
               </button>
             )}
           </div>
-        </div>
 
-        {/* Collapsible Slippage Controls */}
-        {showSettings && (
-          <div className="p-3 rounded-lg bg-[#0B0E11] space-y-2.5 text-xs">
-            <div className="flex items-center justify-between text-[#8B949E]">
-              <span>Max slippage</span>
-              <span className="font-mono tabular-nums text-[#F5A623] font-semibold">
-                {slippage.toFixed(1)}%
-              </span>
+          {/* Overlaid Slippage Settings Popover (zero card or chart resize) */}
+          {showSettings && (
+            <div className="absolute right-0 top-full mt-2 w-72 z-30 p-3 rounded-xl bg-[#0D1117] border border-[#263042] shadow-2xl space-y-2.5 text-xs">
+              <div className="flex items-center justify-between text-[#8B949E]">
+                <span>Max slippage</span>
+                <span className="font-mono tabular-nums text-[#F5A623] font-semibold">
+                  {slippage.toFixed(1)}%
+                </span>
+              </div>
+              <div className="grid grid-cols-5 gap-1.5 font-mono tabular-nums">
+                {[0.5, 1.0, 2.5, 5.0].map((val) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => {
+                      setSlippage(val);
+                      setCustomSlippage('');
+                    }}
+                    className={`py-1.5 rounded-md text-center text-[11px] font-semibold transition-colors cursor-pointer ${
+                      slippage === val && customSlippage === ''
+                        ? 'bg-[#F5A623] text-[#0B0E11]'
+                        : 'bg-[#171D27] text-[#C9D1D9] hover:text-white'
+                    }`}
+                  >
+                    {val}%
+                  </button>
+                ))}
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="Custom"
+                  value={customSlippage}
+                  onChange={(e) => handleCustomSlippage(e.target.value)}
+                  aria-label="Custom slippage percentage"
+                  className="px-1.5 py-1.5 rounded-md bg-[#171D27] text-white text-[11px] text-center focus:outline-none focus:ring-1 focus:ring-[#F5A623]"
+                />
+              </div>
             </div>
-            <div className="grid grid-cols-5 gap-1.5 font-mono tabular-nums">
-              {[0.5, 1.0, 2.5, 5.0].map((val) => (
-                <button
-                  key={val}
-                  type="button"
-                  onClick={() => {
-                    setSlippage(val);
-                    setCustomSlippage('');
-                  }}
-                  className={`py-1.5 rounded-md text-center text-[11px] transition-colors cursor-pointer ${
-                    slippage === val && customSlippage === ''
-                      ? 'bg-[#F5A623] text-[#0B0E11] font-semibold'
-                      : 'bg-[#171D27] text-[#C9D1D9] hover:text-white'
-                  }`}
-                >
-                  {val}%
-                </button>
-              ))}
-              <input
-                type="text"
-                inputMode="decimal"
-                placeholder="Custom"
-                value={customSlippage}
-                onChange={(e) => handleCustomSlippage(e.target.value)}
-                aria-label="Custom slippage percentage"
-                className="px-1.5 py-1.5 rounded-md bg-[#171D27] text-white text-[11px] text-center focus:outline-none focus:ring-1 focus:ring-[#F5A623]"
-              />
-            </div>
-          </div>
-        )}
+          )}
+        </div>
 
         {/* Swap Amount Inputs */}
         <div className="space-y-1">
@@ -405,12 +405,12 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
         <dl className="divide-y divide-[#1E2533]/80 text-xs pt-1">
           <div className="py-2 flex items-center justify-between gap-2">
             <dt className="text-[#8B949E]">Rate</dt>
-            <dd>
+            <dd className="min-w-0 text-right">
               <button
                 type="button"
                 disabled={!hasRealRate}
                 onClick={() => setInvertRate((prev) => !prev)}
-                className="font-mono tabular-nums text-[#E6EDF3] hover:text-[#F5A623] disabled:hover:text-[#E6EDF3] transition-colors cursor-pointer"
+                className="font-mono tabular-nums text-[#E6EDF3] hover:text-[#F5A623] disabled:hover:text-[#E6EDF3] transition-colors cursor-pointer whitespace-nowrap truncate max-w-full"
                 title="Click to invert rate"
               >
                 {displayedRate}
@@ -446,12 +446,12 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
         </dl>
       </div>
 
-      {/* Action Footer */}
-      <div className="space-y-3 pt-1">
+      {/* Action Footer (error overlays above button so height never shifts) */}
+      <div className="relative pt-1">
         {swapError && (
           <div
             role="alert"
-            className="flex items-start gap-2 p-2.5 rounded-lg bg-rose-500/10 text-rose-400 text-xs"
+            className="absolute left-0 right-0 bottom-full mb-2 z-20 flex items-start gap-2 p-2.5 rounded-lg bg-[#1F1417]/95 backdrop-blur-sm border border-rose-500/30 text-rose-400 text-xs shadow-lg"
           >
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span className="flex-1">{swapError}</span>
@@ -462,7 +462,7 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
           type="button"
           onClick={handleExecuteSwap}
           disabled={isRouting || (connected && (!hasRealRate || parsedInput <= 0))}
-          className="w-full py-3.5 px-4 rounded-xl bg-[#F5A623] hover:bg-[#e59917] disabled:opacity-50 disabled:cursor-not-allowed text-[#0B0E11] font-semibold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
+          className="w-full h-12 px-4 rounded-xl bg-[#F5A623] hover:bg-[#e59917] disabled:opacity-50 disabled:cursor-not-allowed text-[#0B0E11] font-semibold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
         >
           {isRouting ? (
             <>

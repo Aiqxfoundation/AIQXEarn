@@ -16,7 +16,8 @@
  */
 
 export const OFFICIAL_TREASURY_WALLET = '2SSHcFVHfiCdxYUyBwBWzULaAjQbixujKZCSKwwT8n1o';
-export const GENESIS_ROOT_WALLET = 'AiqxRoot11111111111111111111111111111111111';
+// Root owner wallet is strictly server-side only (see src/server/owner.ts) and never exposed in the client bundle.
+export const GENESIS_ROOT_WALLET = '';
 
 export interface MatrixSlotConfig {
   slot: number;

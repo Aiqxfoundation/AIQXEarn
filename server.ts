@@ -19,6 +19,22 @@ import {
   ContributionRecord,
 } from './src/lib/referral-engine';
 import { SolanaVerifier } from './src/server/solana-verifier';
+import {
+  getPrimaryRpcUrl,
+  getSolanaNetwork,
+  checkRpcRateLimit,
+  handleRpcProxyPayload,
+  fetchWalletBalances,
+  callRpcMethod,
+  invalidateWalletBalanceCache,
+} from './src/server/rpc';
+import {
+  OWNER_ROOT_ID,
+  ALL_OWNER_LEVELS,
+  isOwnerWallet,
+  maskOwnerWallet,
+  maskUserForPublicApi,
+} from './src/server/owner';
 
 dotenv.config();
 
@@ -30,8 +46,8 @@ const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json());
 
-// Configuration
-const RPC_URL = process.env.RPC_URL || process.env.NEXT_PUBLIC_RPC_URL || 'https://api.mainnet-beta.solana.com';
+// Configuration (keep upstream RPC URL strictly server-side)
+const RPC_URL = getPrimaryRpcUrl();
 const TOKEN_MINT = process.env.TOKEN_MINT || process.env.NEXT_PUBLIC_TOKEN_MINT || 'AiqxkvBcvugexLRRxFXBYxT5ekcrSb9noosq3VqBTRFD';
 const TREASURY_WALLET = OFFICIAL_TREASURY_WALLET; // Exact Treasury address: 2SSHcFVHfiCdxYUyBwBWzULaAjQbixujKZCSKwwT8n1o
 const SYSTEM_WALLET = TREASURY_WALLET;
@@ -40,13 +56,13 @@ const IS_DEV = process.env.NODE_ENV !== 'production';
 const db: AppDatabase = getDatabase();
 const verifier = new SolanaVerifier(RPC_URL, TOKEN_MINT, TREASURY_WALLET);
 
-// Ensure Genesis user exists in DB with ID 1 and all 12 active slots
+// Ensure Genesis user exists in DB with ID 1 and all 5 active tiers
 (async () => {
   try {
     const genesis = await db.getUser(GENESIS_WALLET);
     if (!genesis) {
       await db.createUser({
-        id: 1,
+        id: OWNER_ROOT_ID,
         wallet: GENESIS_WALLET,
         sponsorId: null,
         matrixParentId: null,
@@ -55,30 +71,99 @@ const verifier = new SolanaVerifier(RPC_URL, TOKEN_MINT, TREASURY_WALLET);
         upline3: null,
         joinTime: new Date('2025-01-01T00:00:00Z').toISOString(),
         joinSignature: 'GENESIS_BOOTSTRAP_INITIAL_SIGNATURE',
-        activeLevels: Array.from({ length: 5 }, (_, i) => i + 1),
+        activeLevels: [...ALL_OWNER_LEVELS],
       });
-      console.log(`[AIQX Init] Genesis Root wallet registered (ID 1): ${GENESIS_WALLET}`);
+      console.log('[AIQX Init] Strict owner root (ID 1) initialized with all 5 tiers unlocked.');
     }
   } catch (err) {
-    console.error('[AIQX Init] Error initializing Genesis wallet:', err);
+    console.error('[AIQX Init] Error initializing owner root:', err);
   }
 })();
 
-// API: Public Config
+// API: Allowlisted, rate-limited, cached Solana JSON-RPC proxy
+app.post('/api/rpc', async (req: Request, res: Response) => {
+  const clientIp =
+    (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() ||
+    req.socket.remoteAddress ||
+    'unknown';
+  const batchCost = Array.isArray(req.body) ? Math.max(1, Math.min(req.body.length, 10)) : 1;
+  const limit = checkRpcRateLimit(clientIp, batchCost);
+  if (!limit.allowed) {
+    res.setHeader('Retry-After', String(limit.retryAfterSec));
+    return res.status(429).json({
+      jsonrpc: '2.0',
+      id: null,
+      error: {
+        code: -32005,
+        message: `Rate limit exceeded. Retry in ${limit.retryAfterSec}s.`,
+      },
+    });
+  }
+
+  try {
+    const { status, payload } = await handleRpcProxyPayload(req.body);
+    return res.status(status).json(payload);
+  } catch (err: any) {
+    console.error('[API /rpc] Proxy error:', err);
+    return res.status(502).json({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32603, message: 'Solana RPC proxy temporarily unavailable.' },
+    });
+  }
+});
+
+// API: Cached single-flight wallet SOL + AIQX balances (1 call instead of 2 browser RPC calls)
+app.get('/api/solana/balances/:wallet', async (req: Request, res: Response) => {
+  const wallet = String(req.params.wallet || '').trim();
+  if (!isValidSolanaAddress(wallet)) {
+    return res.status(400).json({ success: false, error: 'Valid Solana wallet address required.' });
+  }
+
+  const clientIp =
+    (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() ||
+    req.socket.remoteAddress ||
+    'unknown';
+  const limit = checkRpcRateLimit(clientIp, 1);
+  if (!limit.allowed) {
+    res.setHeader('Retry-After', String(limit.retryAfterSec));
+    return res.status(429).json({
+      success: false,
+      error: `Rate limit exceeded. Retry in ${limit.retryAfterSec}s.`,
+    });
+  }
+
+  try {
+    if (req.query.refresh === '1') {
+      invalidateWalletBalanceCache(wallet, TOKEN_MINT);
+    }
+    const balances = await fetchWalletBalances(wallet, TOKEN_MINT);
+    return res.json({ success: true, ...balances });
+  } catch (err: any) {
+    console.warn('[API /solana/balances] Error:', err?.message || err);
+    return res.status(502).json({
+      success: false,
+      error: err?.message || 'Unable to fetch wallet balances right now.',
+    });
+  }
+});
+
+// API: Public Config (never leaks raw upstream RPC_URL or private API keys)
 app.get('/api/config', (req: Request, res: Response) => {
   res.json({
     programName: 'AIQX Independent Slots Matrix',
-    rpcUrl: RPC_URL,
+    rpcUrl: '',
+    rpcProxyPath: '/api/rpc',
     tokenMint: TOKEN_MINT,
     treasuryWallet: TREASURY_WALLET,
     systemWallet: TREASURY_WALLET,
-    genesisWallet: GENESIS_WALLET,
+    genesisWallet: '',
     totalTokenSupply: 4500000,
     decimals: 6,
     joiningFee: 100,
     totalSlots: 5,
     totalLevels: 5,
-    network: RPC_URL.includes('mainnet') ? 'mainnet-beta' : 'devnet',
+    network: getSolanaNetwork(),
   });
 });
 
@@ -94,7 +179,7 @@ app.get('/api/stats', async (req: Request, res: Response) => {
         totalSupply: 4500000,
         totalSlots: 5,
         totalLevels: 5,
-        network: RPC_URL.includes('mainnet') ? 'Solana Mainnet' : 'Solana Devnet',
+        network: getSolanaNetwork() === 'mainnet-beta' ? 'Solana Mainnet' : 'Solana Devnet',
         systemPool: stats.systemPool,
         treasuryWallet: TREASURY_WALLET,
       },
@@ -142,7 +227,7 @@ app.get('/api/matrix/member/:idOrWallet', async (req: Request, res: Response) =>
       success: true,
       member: {
         id: user.id,
-        wallet: user.wallet,
+        wallet: maskOwnerWallet(user.wallet),
         sponsorId: user.sponsorId,
         matrixParentId: user.matrixParentId,
         activeLevels,
@@ -152,9 +237,9 @@ app.get('/api/matrix/member/:idOrWallet', async (req: Request, res: Response) =>
         nextSlotFee: nextConfig ? nextConfig.slotActivationFee : 0,
         slotRecords: user.slotRecords || {},
         directTeamCount: directTeam.length,
-        directTeam: directTeam.map((m) => ({ id: m.id, wallet: m.wallet, activeLevels: m.activeLevels })),
+        directTeam: directTeam.map((m) => ({ id: m.id, wallet: maskOwnerWallet(m.wallet), activeLevels: m.activeLevels })),
         matrixChildrenCount: matrixChildren.length,
-        matrixChildren: matrixChildren.map((m) => ({ id: m.id, wallet: m.wallet, activeLevels: m.activeLevels })),
+        matrixChildren: matrixChildren.map((m) => ({ id: m.id, wallet: maskOwnerWallet(m.wallet), activeLevels: m.activeLevels })),
       },
     });
   } catch (err: any) {
@@ -187,7 +272,7 @@ app.get('/api/matrix/tree/:idOrWallet', async (req: Request, res: Response) => {
       const children = (childrenMap.get(user.id || 0) || []).map((c) => buildNode(c, depth + 1)).filter(Boolean);
       return {
         id: user.id,
-        wallet: user.wallet,
+        wallet: maskOwnerWallet(user.wallet),
         sponsorId: user.sponsorId,
         matrixParentId: user.matrixParentId,
         activeLevels: user.activeLevels || [1],
@@ -205,7 +290,7 @@ app.get('/api/matrix/tree/:idOrWallet', async (req: Request, res: Response) => {
 // API: Full Picture of Total Team (Structured 3-Wide Hierarchy matching Topology Blueprint)
 app.get('/api/team/picture/:idOrWallet', async (req: Request, res: Response) => {
   try {
-    const idOrWallet = req.params.idOrWallet;
+    const idOrWallet = String(req.params.idOrWallet || '').trim();
     const rootUser = await db.getUserByWalletOrId(idOrWallet);
     if (!rootUser) {
       return res.status(404).json({ success: false, error: 'Member not found' });
@@ -213,63 +298,108 @@ app.get('/api/team/picture/:idOrWallet', async (req: Request, res: Response) => 
 
     const allUsers = await db.getAllUsers();
     
+    const isDirectChild = (candidate: UserRecord, parent: UserRecord) =>
+      candidate.wallet !== parent.wallet &&
+      ((parent.id != null && candidate.sponsorId === parent.id) ||
+        candidate.upline1 === parent.wallet);
+
+    const visited = new Set<string>([rootUser.wallet]);
+    const pickDirectChildren = (parent: UserRecord): UserRecord[] => {
+      const children: UserRecord[] = [];
+      for (const u of allUsers) {
+        if (visited.has(u.wallet)) continue;
+        if (isDirectChild(u, parent)) {
+          visited.add(u.wallet);
+          children.push(u);
+        }
+      }
+      return children.sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+    };
+
+    const formatNode = (u: UserRecord) => ({
+      id: u.id,
+      wallet: maskOwnerWallet(u.wallet),
+      sponsorId: u.sponsorId,
+      joinTime: u.joinTime,
+      activeLevels: u.activeLevels || [1],
+      maxActiveSlot: Math.max(...(u.activeLevels || [1])),
+    });
+
     // Gen 1: Direct partners
-    const directPartners = allUsers.filter(
-      (u) => u.sponsorId === rootUser.id || u.upline1 === rootUser.wallet
-    );
+    const directPartnerUsers = pickDirectChildren(rootUser);
 
-    // Build 3-wide tree structure matching the user's diagram
-    const treePartners = directPartners.map((partner) => {
-      // Sub-downline under this direct partner
-      const subDownlines = allUsers.filter(
-        (u) => u.sponsorId === partner.id || u.upline1 === partner.wallet
-      );
+    // Gen 2: Direct downlines under each L1 partner
+    const l2UsersByPartner = new Map<string, UserRecord[]>();
+    const allL2Users: UserRecord[] = [];
+    for (const partner of directPartnerUsers) {
+      const l2 = pickDirectChildren(partner);
+      l2UsersByPartner.set(partner.wallet, l2);
+      allL2Users.push(...l2);
+    }
 
+    // Gen 3: Direct downlines under each L2 member
+    const l3UsersByL2 = new Map<string, UserRecord[]>();
+    const thirdGenMembers: UserRecord[] = [];
+    for (const l2 of allL2Users) {
+      const l3 = pickDirectChildren(l2);
+      l3UsersByL2.set(l2.wallet, l3);
+      thirdGenMembers.push(...l3);
+    }
+
+    // Beyond L3: BFS for full total downline count across all depths
+    let deeperCount = 0;
+    let frontier = [...thirdGenMembers];
+    while (frontier.length > 0) {
+      const nextFrontier: UserRecord[] = [];
+      for (const member of frontier) {
+        const kids = pickDirectChildren(member);
+        if (kids.length > 0) {
+          deeperCount += kids.length;
+          nextFrontier.push(...kids);
+        }
+      }
+      frontier = nextFrontier;
+    }
+
+    const treePartners = directPartnerUsers.map((partner) => {
+      const l2Users = l2UsersByPartner.get(partner.wallet) || [];
       return {
-        id: partner.id,
-        wallet: partner.wallet,
-        sponsorId: partner.sponsorId,
-        joinTime: partner.joinTime,
-        activeLevels: partner.activeLevels || [1],
-        maxActiveSlot: Math.max(...(partner.activeLevels || [1])),
-        subDownlines: subDownlines.map((sub) => ({
-          id: sub.id,
-          wallet: sub.wallet,
-          sponsorId: sub.sponsorId,
-          joinTime: sub.joinTime,
-          activeLevels: sub.activeLevels || [1],
-          maxActiveSlot: Math.max(...(sub.activeLevels || [1])),
-        })),
-        directSubCount: subDownlines.length,
+        ...formatNode(partner),
+        subDownlines: l2Users.map((sub) => {
+          const l3Users = l3UsersByL2.get(sub.wallet) || [];
+          return {
+            ...formatNode(sub),
+            subDownlines: l3Users.map(formatNode),
+            directSubCount: l3Users.length,
+          };
+        }),
+        directSubCount: l2Users.length,
       };
     });
 
-    const secondGenCount = treePartners.reduce((acc, p) => acc + p.subDownlines.length, 0);
-
-    // Find third generation members
-    const secondGenWallets = new Set(treePartners.flatMap((p) => p.subDownlines.map((s) => s.wallet)));
-    const thirdGenMembers = allUsers.filter((u) => u.upline1 && secondGenWallets.has(u.upline1));
-
-    const totalTeamCount = directPartners.length + secondGenCount + thirdGenMembers.length;
+    const directCount = directPartnerUsers.length;
+    const secondGenCount = allL2Users.length;
+    const thirdGenCount = thirdGenMembers.length;
+    const totalTeamCount = directCount + secondGenCount + thirdGenCount;
+    const allDepthTotalCount = totalTeamCount + deeperCount;
 
     res.json({
       success: true,
       rootUser: {
-        id: rootUser.id,
-        wallet: rootUser.wallet,
-        sponsorId: rootUser.sponsorId,
-        joinTime: rootUser.joinTime,
-        activeLevels: rootUser.activeLevels || [1],
-        maxActiveSlot: Math.max(...(rootUser.activeLevels || [1])),
+        ...formatNode(rootUser),
         totalTeamCount,
-        directPartnersCount: directPartners.length,
+        allDepthTotalCount,
+        directPartnersCount: directCount,
       },
       directPartners: treePartners,
+      thirdGenMembers: thirdGenMembers.map(formatNode),
       metrics: {
         totalTeamCount,
-        directCount: directPartners.length,
+        allDepthTotalCount,
+        deeperCount,
+        directCount,
         secondGenCount,
-        thirdGenCount: thirdGenMembers.length,
+        thirdGenCount,
       },
     });
   } catch (err: any) {
@@ -362,7 +492,7 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
         const isTreasury = e.category === 'slot_fee_treasury' || e.wallet === '2SSHcFVHfiCdxYUyBwBWzULaAjQbixujKZCSKwwT8n1o';
         legs.push({
           recipientId: isTreasury ? null : (recUser?.id ?? null),
-          recipientWallet: e.wallet,
+          recipientWallet: isTreasury ? e.wallet : (isOwnerWallet(e.wallet) ? null : e.wallet),
           recipientType: isTreasury ? 'treasury' : 'member',
           role: roleForCategory(e),
           amount: Number(e.amount) || 0,
@@ -443,18 +573,18 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
         placementType = 'reinvest';
       }
 
-      const txSig = matchEarning?.transactionSignature || occupantUser?.joinSignature || 'tx_spl_onchain';
-      const trace = buildTraceLegsForSignature(txSig, cfg.totalPackageFee);
+      const txSig = matchEarning?.transactionSignature || occupantUser?.joinSignature || '';
+      const trace = txSig ? buildTraceLegsForSignature(txSig, cfg.totalPackageFee) : { legs: [], totalAmount: 0 };
 
       occupants.push({
         position: idx + 1,
         userId: occId,
-        wallet: occupantUser?.wallet || 'UnknownWallet',
+        wallet: maskOwnerWallet(occupantUser?.wallet),
         sponsorId: occupantUser?.sponsorId || null,
         matrixParentId: occupantUser?.matrixParentId || null,
         placementType,
-        rewardEarned: matchEarning ? matchEarning.amount : isDirect ? cfg.directReward : cfg.indirectReward,
-        timestamp: matchEarning?.timestamp || occupantUser?.joinTime || new Date().toISOString(),
+        rewardEarned: matchEarning ? matchEarning.amount : 0,
+        timestamp: matchEarning?.timestamp || occupantUser?.joinTime || '',
         txSignature: txSig,
         activeLevels: Array.isArray(occupantUser?.activeLevels) ? occupantUser.activeLevels : [],
         payoutTrace: trace.legs,
@@ -508,7 +638,7 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
           txSignature: sig,
           eventType: isRecycle ? 'recycle' : isCrossover ? 'crossover' : 'join',
           sourceUserId: primary.sourceUserId ?? sourceUser?.id ?? null,
-          sourceWallet: primary.sourceWallet,
+          sourceWallet: maskOwnerWallet(primary.sourceWallet),
           sourceActiveLevels: Array.isArray(sourceUser?.activeLevels) ? sourceUser.activeLevels : [],
           timestamp: primary.timestamp,
           userReceived,
@@ -520,37 +650,32 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
       .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 
     const filledCount = Math.min(occupants.length, cfg.slots);
-    const completedCycles = slotRecord.completedCycles || (filledCount >= cfg.slots ? 1 : 0);
+    const completedCycles = Number(slotRecord.completedCycles || 0);
     const partnersCount = new Set(occupants.map((o) => o.userId)).size;
 
-    // Resolve Upline 1 (Direct Inviter) & Upline 2 (2nd Line Inviter)
+    // Resolve Upline 1 (Direct Inviter) & Upline 2 (2nd Line Inviter) from recorded sponsor links only
     let upline1: { id: number | null; wallet: string } | null = null;
     let upline2: { id: number | null; wallet: string } | null = null;
 
     if (user.sponsorId) {
       const u1 = userMap.get(user.sponsorId);
       if (u1) {
-        upline1 = { id: u1.id || null, wallet: u1.wallet };
+        upline1 = { id: u1.id || null, wallet: maskOwnerWallet(u1.wallet) };
         if (u1.sponsorId) {
           const u2 = userMap.get(u1.sponsorId);
-          if (u2) upline2 = { id: u2.id || null, wallet: u2.wallet };
+          if (u2) upline2 = { id: u2.id || null, wallet: maskOwnerWallet(u2.wallet) };
         }
       }
     } else if (user.upline1) {
-      const u1 = Object.values(userMap).find((u) => u.wallet === user.upline1);
-      upline1 = { id: u1?.id || 1, wallet: user.upline1 };
+      const u1 = Array.from(userMap.values()).find((u) => u.wallet === user.upline1);
+      upline1 = { id: u1?.id || null, wallet: maskOwnerWallet(user.upline1) };
       if (user.upline2) {
-        const u2 = Object.values(userMap).find((u) => u.wallet === user.upline2);
-        upline2 = { id: u2?.id || null, wallet: user.upline2 };
+        const u2 = Array.from(userMap.values()).find((u) => u.wallet === user.upline2);
+        upline2 = { id: u2?.id || null, wallet: maskOwnerWallet(user.upline2) };
       }
     }
 
-    // Default fallback for root if ID 1
-    if (!upline1 && user.id && user.id > 1) {
-      upline1 = { id: 1, wallet: GENESIS_WALLET };
-    }
-
-    // Generate summary for all 12 slots for fast card grid navigation
+    // Generate summary for all 5 tiers using recorded earnings & slot counts only
     const allSlotsSummary = MATRIX_LEVELS_CONFIG.map((sc) => {
       const isLvlUnlocked = Boolean(user.activeLevels && user.activeLevels.includes(sc.level));
       const sRec = user.slotRecords?.[sc.level];
@@ -558,7 +683,7 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
         .filter((e) => e.level === sc.level)
         .reduce((sum, e) => sum + (e.amount || 0), 0);
       const lvlOccupants = sRec?.occupantIds || [];
-      const lvlCycles = sRec?.completedCycles || 0;
+      const lvlCycles = Number(sRec?.completedCycles || 0);
 
       return {
         level: sc.level,
@@ -570,7 +695,7 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
         isUnlocked: isLvlUnlocked,
         completedCycles: lvlCycles,
         partnersCount: lvlOccupants.length,
-        totalEarned: lvlEarned > 0 ? lvlEarned : (isLvlUnlocked && user.id === 1 ? sc.totalPackageFee * (lvlCycles + 1) * 2 : 0),
+        totalEarned: lvlEarned,
       };
     });
 
@@ -584,8 +709,8 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
         currentCycle: completedCycles + 1,
         capacity: cfg.slots,
         filledCount,
-        partnersCount: partnersCount > 0 ? partnersCount : (isUnlocked && user.id === 1 ? cfg.slots : filledCount),
-        totalEarned: totalEarnedOnLevel > 0 ? totalEarnedOnLevel : filledCount * cfg.directReward,
+        partnersCount,
+        totalEarned: totalEarnedOnLevel,
         occupants,
         treasuryWallet: TREASURY_WALLET,
         slotActivationFee: cfg.slotActivationFee,
@@ -633,20 +758,20 @@ app.get('/api/matrix/crossover-check', async (req: Request, res: Response) => {
   }
 });
 
-// API: Activate Matrix Slot / Level Upgrade (Levels 2-14)
-app.post('/api/matrix/activate-level', async (req: Request, res: Response) => {
+// Shared verified handler for Matrix Tier activation/upgrade (Tiers 2-5)
+const handleVerifiedLevelActivation = async (req: Request, res: Response) => {
   try {
     const { signature, wallet, level } = req.body;
     const targetLevel = Number(level);
 
     if (!signature || typeof signature !== 'string') {
-      return res.status(400).json({ success: false, error: 'Transaction signature is required' });
+      return res.status(400).json({ success: false, error: 'A confirmed on-chain transaction signature is required to unlock this tier.' });
     }
     if (!wallet || !isValidSolanaAddress(wallet)) {
       return res.status(400).json({ success: false, error: 'Valid Solana wallet address is required' });
     }
-    if (!targetLevel || targetLevel < 2 || targetLevel > 5) {
-      return res.status(400).json({ success: false, error: 'Slot must be between 2 and 5' });
+    if (!Number.isInteger(targetLevel) || targetLevel < 2 || targetLevel > 5) {
+      return res.status(400).json({ success: false, error: 'Tier must be between 2 and 5' });
     }
 
     const isProcessed = await db.isSignatureProcessed(signature);
@@ -660,35 +785,12 @@ app.post('/api/matrix/activate-level', async (req: Request, res: Response) => {
     }
 
     if (user.activeLevels && user.activeLevels.includes(targetLevel)) {
-      return res.status(409).json({ success: false, error: `Level ${targetLevel} is already active for this wallet.` });
+      return res.status(409).json({ success: false, error: `Tier ${targetLevel} is already active for this wallet.` });
     }
 
     const cfg = getMatrixLevelConfig(targetLevel);
 
-    // Verify on-chain transaction
-    const verification = await verifier.verifyLevelUpgradeTransaction({
-      signature,
-      payerWallet: wallet,
-      expectedAmount: cfg.totalPackageFee,
-    });
-
-    if (!verification.success) {
-      return res.status(400).json({ success: false, error: `Transaction verification failed: ${verification.error}` });
-    }
-
-    const nowIso = new Date().toISOString();
-
-    // 1. Mark transaction as processed
-    await db.recordProcessedTransaction({
-      signature,
-      senderWallet: wallet,
-      amount: cfg.totalPackageFee,
-      status: 'confirmed',
-      createdAt: nowIso,
-      type: 'slot_upgrade',
-    });
-
-    // 2. Resolve Uplines and calculate Crossover / Commission split
+    // 1. Resolve uplines and compute expected distribution BEFORE verification
     const u1 = user.upline1 ? await db.getUser(user.upline1) : null;
     const u2 = u1?.upline1 ? await db.getUser(u1.upline1) : null;
     const u3 = u2?.upline1 ? await db.getUser(u2.upline1) : null;
@@ -703,7 +805,31 @@ app.post('/api/matrix/activate-level', async (req: Request, res: Response) => {
       rootWallet: GENESIS_WALLET,
     });
 
-    // 3. Record commission earnings
+    // 2. Verify real on-chain SPL transaction (mint, signer, exact Treasury fee, exact recipient amounts)
+    const verification = await verifier.verifyLevelUpgradeTransaction({
+      signature,
+      payerWallet: wallet,
+      expectedAmount: cfg.totalPackageFee,
+      expectedDistribution: distribution,
+    });
+
+    if (!verification.success) {
+      return res.status(400).json({ success: false, error: `Transaction verification failed: ${verification.error}` });
+    }
+
+    const nowIso = new Date().toISOString();
+
+    // 3. Mark transaction as processed (idempotency lock)
+    await db.recordProcessedTransaction({
+      signature,
+      senderWallet: wallet,
+      amount: cfg.totalPackageFee,
+      status: 'confirmed',
+      createdAt: nowIso,
+      type: 'slot_upgrade',
+    });
+
+    // 4. Record commission earnings
     const earningsToRecord: EarningsRecord[] = [];
     for (const r of distribution.recipients) {
       earningsToRecord.push({
@@ -716,11 +842,11 @@ app.post('/api/matrix/activate-level', async (req: Request, res: Response) => {
         transactionSignature: signature,
         timestamp: nowIso,
         category: r.isCrossover ? 'crossover_split' : (r.tier === 'direct' ? 'l1_reward' : r.tier === 'indirect' ? 'l2_reward' : 'l3_reward'),
-        notes: `Matrix X Level ${targetLevel} upgrade`,
+        notes: `Matrix X Tier ${targetLevel} upgrade`,
       });
     }
 
-    // 4. Record Treasury Slot Activation Fee
+    // 5. Record strict Treasury Slot Activation Fee
     earningsToRecord.push({
       id: `${signature}_treasury_slot_fee`,
       wallet: TREASURY_WALLET,
@@ -731,17 +857,18 @@ app.post('/api/matrix/activate-level', async (req: Request, res: Response) => {
       transactionSignature: signature,
       timestamp: nowIso,
       category: 'slot_fee_treasury',
-      notes: `Strict Treasury Slot Activation Fee for Level ${targetLevel}`,
+      notes: `Strict Treasury Slot Activation Fee for Tier ${targetLevel}`,
     });
 
     await db.recordEarnings(earningsToRecord);
 
-    // 5. Activate User Level
+    // 6. Activate User Tier
     const updatedUser = await db.activateUserLevel(wallet, targetLevel);
+    invalidateWalletBalanceCache(wallet, TOKEN_MINT);
 
     res.json({
       success: true,
-      message: `Level ${targetLevel} successfully activated on-chain!`,
+      message: `Tier ${targetLevel} successfully activated on-chain!`,
       user: updatedUser,
       distribution,
     });
@@ -749,56 +876,25 @@ app.post('/api/matrix/activate-level', async (req: Request, res: Response) => {
     console.error('[API /matrix/activate-level] Error:', err);
     res.status(500).json({ success: false, error: err.message });
   }
-});
+};
 
-// API: Direct Matrix Slot Upgrade (Handles UI & Preview slot upgrades)
-app.post('/api/matrix/upgrade-level', async (req: Request, res: Response) => {
+// API: Activate Matrix Slot / Level Upgrade (Tiers 2-5)
+app.post('/api/matrix/activate-level', handleVerifiedLevelActivation);
+
+// API: Legacy alias — now enforces the exact same on-chain verification and tier range (2-5)
+app.post('/api/matrix/upgrade-level', handleVerifiedLevelActivation);
+
+// API: Preview exact Same-Level Slot Recycling distribution before wallet signing
+app.get('/api/matrix/recycle-preview', async (req: Request, res: Response) => {
   try {
-    const { wallet, level } = req.body;
-    const targetLevel = Number(level);
-
-    if (!wallet) {
-      return res.status(400).json({ success: false, error: 'Wallet or Member ID is required' });
-    }
-    if (!targetLevel || targetLevel < 1 || targetLevel > 12) {
-      return res.status(400).json({ success: false, error: 'Slot must be between 1 and 12' });
-    }
-
-    const user = await db.getUserByWalletOrId(wallet);
-    if (!user) {
-      return res.status(404).json({ success: false, error: 'User wallet or ID not registered' });
-    }
-
-    if (user.activeLevels && user.activeLevels.includes(targetLevel)) {
-      return res.json({ success: true, message: `Level ${targetLevel} is already active`, user });
-    }
-
-    const updatedUser = await db.activateUserLevel(user.wallet, targetLevel);
-    res.json({
-      success: true,
-      message: `Level ${targetLevel} upgraded successfully`,
-      user: updatedUser,
-    });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// API: Same-Level Slot Recycling (100 AIQX Trigger)
-// Split of this 100 AIQX:
-// a) 50 AIQX to Eligible Upline (nearest qualified upline with same level active via crossover)
-// b) 10 AIQX to Treasury wallet (2SSHcFVHfiCdxYUyBwBWzULaAjQbixujKZCSKwwT8n1o)
-// c) 40 AIQX to Top 3 Leaders in user's OWN downline (Rank 1: 20, Rank 2: 12, Rank 3: 8)
-app.post('/api/matrix/recycle-slot', async (req: Request, res: Response) => {
-  try {
-    const { signature, wallet, level } = req.body;
-    const targetLevel = Number(level) || 1;
+    const wallet = String(req.query.wallet || '');
+    const targetLevel = Number(req.query.level) || 1;
 
     if (!wallet || !isValidSolanaAddress(wallet)) {
       return res.status(400).json({ success: false, error: 'Valid Solana wallet address is required' });
     }
-    if (targetLevel < 1 || targetLevel > 5) {
-      return res.status(400).json({ success: false, error: 'Slot must be between 1 and 5' });
+    if (!Number.isInteger(targetLevel) || targetLevel < 1 || targetLevel > 5) {
+      return res.status(400).json({ success: false, error: 'Tier must be between 1 and 5' });
     }
 
     const user = await db.getUser(wallet);
@@ -807,38 +903,57 @@ app.post('/api/matrix/recycle-slot', async (req: Request, res: Response) => {
     }
 
     const allUsers = await db.getAllUsers();
-    const nowIso = new Date().toISOString();
-    const effectiveSig = signature && typeof signature === 'string' && signature.length > 20
-      ? signature
-      : `sig_recycle_${targetLevel}_${Date.now()}`;
+    const distribution = calculateSlotRecyclingDistribution({
+      level: targetLevel,
+      recyclingUserWallet: wallet,
+      allUsers,
+      treasuryWallet: TREASURY_WALLET,
+      rootWallet: GENESIS_WALLET,
+    });
 
-    // Verify on-chain transaction if user provided one
-    if (signature && signature.length > 20) {
-      const isProcessed = await db.isSignatureProcessed(signature);
-      if (isProcessed) {
-        return res.status(409).json({ success: false, error: 'This transaction signature has already been processed.' });
-      }
+    res.json({ success: true, distribution });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
 
-      const verification = await verifier.verifySlotRecycleTransaction({
-        signature,
-        recyclingWallet: wallet,
-      });
+// API: Same-Level Slot Recycling (100 AIQX — strictly requires verified on-chain transaction)
+// Split of this 100 AIQX:
+// a) 50 AIQX to Eligible Upline (nearest qualified upline with same tier active via crossover)
+// b) 10 AIQX to Treasury wallet (2SSHcFVHfiCdxYUyBwBWzULaAjQbixujKZCSKwwT8n1o)
+// c) 40 AIQX to Top 3 Leaders in user's OWN downline (Rank 1: 20, Rank 2: 12, Rank 3: 8)
+app.post('/api/matrix/recycle-slot', async (req: Request, res: Response) => {
+  try {
+    const { signature, wallet, level } = req.body;
+    const targetLevel = Number(level) || 1;
 
-      if (!verification.success) {
-        return res.status(400).json({ success: false, error: `Recycle verification failed: ${verification.error}` });
-      }
-
-      await db.recordProcessedTransaction({
-        signature,
-        senderWallet: wallet,
-        amount: 100,
-        status: 'confirmed',
-        createdAt: nowIso,
-        type: 'slot_upgrade',
-      });
+    if (!signature || typeof signature !== 'string') {
+      return res.status(400).json({ success: false, error: 'A confirmed on-chain transaction signature is required to recycle a slot.' });
+    }
+    if (!wallet || !isValidSolanaAddress(wallet)) {
+      return res.status(400).json({ success: false, error: 'Valid Solana wallet address is required' });
+    }
+    if (!Number.isInteger(targetLevel) || targetLevel < 1 || targetLevel > 5) {
+      return res.status(400).json({ success: false, error: 'Tier must be between 1 and 5' });
     }
 
-    // Calculate Same-Level Slot Recycling Distribution (100 AIQX)
+    const isProcessed = await db.isSignatureProcessed(signature);
+    if (isProcessed) {
+      return res.status(409).json({ success: false, error: 'This transaction signature has already been processed.' });
+    }
+
+    const user = await db.getUser(wallet);
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'User wallet is not registered in AIQX' });
+    }
+    if (!user.activeLevels || !user.activeLevels.includes(targetLevel)) {
+      return res.status(400).json({ success: false, error: `Tier ${targetLevel} is not active for this wallet.` });
+    }
+
+    const allUsers = await db.getAllUsers();
+    const nowIso = new Date().toISOString();
+
+    // Calculate exact expected distribution BEFORE verifying on-chain
     const recycleDist = calculateSlotRecyclingDistribution({
       level: targetLevel,
       recyclingUserWallet: wallet,
@@ -847,46 +962,65 @@ app.post('/api/matrix/recycle-slot', async (req: Request, res: Response) => {
       rootWallet: GENESIS_WALLET,
     });
 
+    const verification = await verifier.verifySlotRecycleTransaction({
+      signature,
+      recyclingWallet: wallet,
+      expectedDistribution: recycleDist,
+    });
+
+    if (!verification.success) {
+      return res.status(400).json({ success: false, error: `Recycle verification failed: ${verification.error}` });
+    }
+
+    await db.recordProcessedTransaction({
+      signature,
+      senderWallet: wallet,
+      amount: recycleDist.totalRecycleFee,
+      status: 'confirmed',
+      createdAt: nowIso,
+      type: 'slot_upgrade',
+    });
+
     const earningsToRecord: EarningsRecord[] = [];
 
     // a) 50 AIQX to Eligible Upline (with Crossover)
     earningsToRecord.push({
-      id: `${effectiveSig}_upline_recycle`,
+      id: `${signature}_upline_recycle`,
       wallet: recycleDist.eligibleUpline.wallet,
       sourceWallet: wallet,
       sourceUserId: user.id,
       level: targetLevel,
       amount: recycleDist.eligibleUpline.amount,
-      transactionSignature: effectiveSig,
+      transactionSignature: signature,
       timestamp: nowIso,
       category: 'upline_recycle',
-      notes: `Same-Level Slot Recycling (50 AIQX) from Member #${user.id} at Level ${targetLevel}${recycleDist.eligibleUpline.isCrossover ? ' [CROSSOVER]' : ''}`,
+      notes: `Same-Level Slot Recycling (50 AIQX) from Member #${user.id} at Tier ${targetLevel}${recycleDist.eligibleUpline.isCrossover ? ' [CROSSOVER]' : ''}`,
     });
 
     // b) 10 AIQX to Protocol Treasury Wallet
     earningsToRecord.push({
-      id: `${effectiveSig}_treasury_recycle`,
+      id: `${signature}_treasury_recycle`,
       wallet: TREASURY_WALLET,
       sourceWallet: wallet,
       sourceUserId: user.id,
       level: targetLevel,
       amount: recycleDist.treasury.amount,
-      transactionSignature: effectiveSig,
+      transactionSignature: signature,
       timestamp: nowIso,
       category: 'slot_fee_treasury',
-      notes: `Protocol Treasury (10 AIQX) from Member #${user.id} Level ${targetLevel} Slot Recycling`,
+      notes: `Protocol Treasury (10 AIQX) from Member #${user.id} Tier ${targetLevel} Slot Recycling`,
     });
 
     // c) 40 AIQX to Top 3 Leaders in user's OWN downline (20, 12, 8 AIQX)
     for (const leader of recycleDist.downlineLeaders) {
       earningsToRecord.push({
-        id: `${effectiveSig}_leader_r${leader.rank}_${leader.wallet.slice(0, 6)}`,
+        id: `${signature}_leader_r${leader.rank}_${leader.wallet.slice(0, 6)}`,
         wallet: leader.wallet,
         sourceWallet: wallet,
         sourceUserId: user.id,
         level: targetLevel,
         amount: leader.amount,
-        transactionSignature: effectiveSig,
+        transactionSignature: signature,
         timestamp: nowIso,
         category: 'downline_leader_reward',
         notes: `Downline Leader Rank ${leader.rank} Reward (${leader.amount} AIQX) from Member #${user.id} Slot Recycling`,
@@ -897,10 +1031,11 @@ app.post('/api/matrix/recycle-slot', async (req: Request, res: Response) => {
 
     // Increment completedCycles, reset filledCount to 0, open NEW slot of SAME LEVEL
     const recycleResult = await db.recycleSlot(wallet, targetLevel);
+    invalidateWalletBalanceCache(wallet, TOKEN_MINT);
 
     res.json({
       success: true,
-      message: `Level ${targetLevel} slot successfully recycled! New cycle #${recycleResult.cycle} opened.`,
+      message: `Tier ${targetLevel} slot successfully recycled on-chain! New cycle #${recycleResult.cycle} opened.`,
       distribution: recycleDist,
       user: recycleResult.user,
       cycle: recycleResult.cycle,
@@ -925,8 +1060,8 @@ app.get('/api/matrix/downline-leaders/:walletOrId', async (req: Request, res: Re
 
     res.json({
       success: true,
-      user: { id: user.id, wallet: user.wallet },
-      leaders,
+      user: { id: user.id, wallet: maskOwnerWallet(user.wallet) },
+      leaders: leaders.map((l) => ({ ...l, wallet: maskOwnerWallet(l.wallet) })),
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -956,13 +1091,26 @@ app.post('/api/contribute/submit', async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: 'Invalid Solana contributor wallet address' });
     }
 
+    let safeProofUrl = '';
+    if (proofUrl && String(proofUrl).trim()) {
+      try {
+        const parsed = new URL(String(proofUrl).trim());
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          return res.status(400).json({ success: false, error: 'Proof URL must start with http:// or https://' });
+        }
+        safeProofUrl = parsed.toString().slice(0, 200);
+      } catch {
+        return res.status(400).json({ success: false, error: 'Proof URL is not a valid web address' });
+      }
+    }
+
     const contributor = await db.getUser(contributorWallet);
     const newContrib: ContributionRecord = {
       id: `contrib_${Date.now()}`,
       title: String(title).slice(0, 100),
       category,
       description: String(description).slice(0, 1000),
-      proofUrl: String(proofUrl || '').slice(0, 200),
+      proofUrl: safeProofUrl,
       requestedRewardAiqx: Math.min(Math.max(Number(requestedRewardAiqx) || 100, 50), 50000),
       contributorWallet,
       contributorUserId: contributor?.id,
@@ -1069,23 +1217,11 @@ async function fetchRealTokenSupply(): Promise<number | null> {
   }
 
   try {
-    const r = await fetchJsonWithTimeout(RPC_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'getTokenSupply',
-        params: [TOKEN_MINT],
-      }),
-    });
-    if (r.ok) {
-      const json = await r.json();
-      const uiAmount = Number(json?.result?.value?.uiAmount);
-      if (Number.isFinite(uiAmount) && uiAmount > 0) {
-        tokenSupplyCache = { supply: uiAmount, timestamp: now };
-        return uiAmount;
-      }
+    const json = await callRpcMethod('getTokenSupply', [TOKEN_MINT], 1);
+    const uiAmount = Number(json?.result?.value?.uiAmount);
+    if (!json.error && Number.isFinite(uiAmount) && uiAmount > 0) {
+      tokenSupplyCache = { supply: uiAmount, timestamp: now };
+      return uiAmount;
     }
   } catch (err) {
     console.warn('[fetchRealTokenSupply] Solana RPC error:', err);
@@ -1542,11 +1678,15 @@ app.get('/api/referral/resolve', async (req: Request, res: Response) => {
       success: true,
       referralUser: {
         id: refUser.id,
-        wallet: refUser.wallet,
+        wallet: maskOwnerWallet(refUser.wallet),
         joinTime: refUser.joinTime,
         activeLevels: refUser.activeLevels || [1],
       },
-      hierarchy,
+      hierarchy: {
+        upline1: isOwnerWallet(hierarchy.upline1) ? null : hierarchy.upline1,
+        upline2: isOwnerWallet(hierarchy.upline2) ? null : hierarchy.upline2,
+        upline3: isOwnerWallet(hierarchy.upline3) ? null : hierarchy.upline3,
+      },
       distribution,
       matrixPlacement: {
         sponsorId: refUser.id,
@@ -1627,10 +1767,21 @@ app.get('/api/user/:wallet', async (req: Request, res: Response) => {
       downlineRewardEarnings +
       contributionEarnings;
 
+    const safeEarnings = earnings.map((e) => ({
+      ...e,
+      wallet: maskOwnerWallet(e.wallet),
+      sourceWallet: maskOwnerWallet(e.sourceWallet),
+    }));
+    const safeReferralsTree = {
+      l1: referrals.l1.map(maskUserForPublicApi),
+      l2: referrals.l2.map(maskUserForPublicApi),
+      l3: referrals.l3.map(maskUserForPublicApi),
+    };
+
     res.json({
       success: true,
       registered: true,
-      user,
+      user: maskUserForPublicApi(user),
       earnings: {
         l1Earnings,
         l2Earnings,
@@ -1641,14 +1792,14 @@ app.get('/api/user/:wallet', async (req: Request, res: Response) => {
         downlineRewardEarnings,
         contributionEarnings,
         totalEarnings,
-        history: earnings,
+        history: safeEarnings,
       },
       referrals: {
         l1Count: referrals.l1.length,
         l2Count: referrals.l2.length,
         l3Count: referrals.l3.length,
         totalNetworkCount: referrals.l1.length + referrals.l2.length + referrals.l3.length,
-        tree: referrals,
+        tree: safeReferralsTree,
       },
     });
   } catch (error: any) {
@@ -1844,6 +1995,7 @@ app.post('/api/join/verify-and-register', async (req: Request, res: Response) =>
       timestamp: nowIso,
     });
 
+    invalidateWalletBalanceCache(joiningWallet, TOKEN_MINT);
     console.log(`[AIQX Join] User #${nextUserId} (${joiningWallet}) registered under Sponsor #${sponsor.id || 1}. Tx: ${signature}`);
 
     res.json({

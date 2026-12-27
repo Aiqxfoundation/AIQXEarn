@@ -18,6 +18,7 @@ interface DocsSectionProps {
   config: AppConfig;
   onNavigateToGrowth?: () => void;
   onNavigateToJoin?: () => void;
+  onBack?: () => void;
 }
 
 type DocId =
@@ -101,7 +102,9 @@ const CopyButton: FC<{ value: string; label?: string }> = ({ value, label }) => 
       type="button"
       onClick={handleCopy}
       aria-label={label || 'Copy'}
-      className="inline-flex items-center gap-1.5 text-xs font-mono text-[#8B949E] hover:text-white transition-colors cursor-pointer shrink-0"
+      className={`inline-flex items-center gap-1.5 text-xs font-mono text-[#8B949E] hover:text-white transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
+        label ? 'min-w-[66px] justify-end' : ''
+      }`}
     >
       {copied ? (
         <>
@@ -149,6 +152,7 @@ export const DocsSection: FC<DocsSectionProps> = ({
   config,
   onNavigateToGrowth,
   onNavigateToJoin,
+  onBack,
 }) => {
   const [activeId, setActiveId] = useState<DocId>('introduction');
 
@@ -165,7 +169,19 @@ export const DocsSection: FC<DocsSectionProps> = ({
   };
 
   return (
-    <div className="py-4 lg:py-6">
+    <div className="py-4 lg:py-6 space-y-5">
+      {onBack && (
+        <div>
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Back to Home"
+            className="w-8 h-8 rounded-lg bg-[#11161E] hover:bg-[#171D27] border border-[#1E2533] text-[#8B949E] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       {/* Classic 3-Column Crypto Docs Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[220px_minmax(0,1fr)_190px] gap-10 xl:gap-12 items-start">
         {/* Column 1: Sticky Left Sidebar */}
@@ -185,9 +201,9 @@ export const DocsSection: FC<DocsSectionProps> = ({
                         key={item.id}
                         type="button"
                         onClick={() => selectDoc(item.id)}
-                        className={`relative w-full text-left px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                        className={`relative w-full text-left px-2.5 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
                           isActive
-                            ? 'text-[#F5A623] bg-[#F5A623]/[0.07] font-semibold'
+                            ? 'text-[#F5A623] bg-[#F5A623]/[0.07]'
                             : 'text-[#8B949E] hover:text-white hover:bg-[#11161E]'
                         }`}
                       >
@@ -231,8 +247,8 @@ export const DocsSection: FC<DocsSectionProps> = ({
         </aside>
 
         {/* Column 2: Main Editorial Article */}
-        <article className="min-w-0 max-w-3xl space-y-10">
-
+        <article className="min-w-0 max-w-3xl min-h-[680px] flex flex-col justify-between gap-10">
+          <div className="space-y-10">
           {/* ── 1. INTRODUCTION ── */}
           {activeId === 'introduction' && (
             <div className="space-y-9">
@@ -726,6 +742,8 @@ export const DocsSection: FC<DocsSectionProps> = ({
             </div>
           )}
 
+          </div>
+
           {/* Previous / Next Pagination */}
           <nav
             aria-label="Documentation pagination"
@@ -735,13 +753,13 @@ export const DocsSection: FC<DocsSectionProps> = ({
               <button
                 type="button"
                 onClick={() => selectDoc(prevDoc.id)}
-                className="p-4 rounded-xl bg-[#11161E] hover:bg-[#171D27] border border-[#1E2533] text-left transition-colors cursor-pointer group"
+                className="p-4 min-h-[76px] rounded-xl bg-[#11161E] hover:bg-[#171D27] border border-[#1E2533] text-left transition-colors cursor-pointer group"
               >
                 <div className="text-[11px] text-[#6E7681] inline-flex items-center gap-1">
                   <ArrowLeft className="w-3 h-3" />
                   <span>Previous</span>
                 </div>
-                <div className="text-sm font-semibold text-white group-hover:text-[#F5A623] mt-1 transition-colors">
+                <div className="text-sm font-semibold text-white group-hover:text-[#F5A623] mt-1 transition-colors truncate">
                   {prevDoc.title}
                 </div>
               </button>
@@ -753,13 +771,13 @@ export const DocsSection: FC<DocsSectionProps> = ({
               <button
                 type="button"
                 onClick={() => selectDoc(nextDoc.id)}
-                className="p-4 rounded-xl bg-[#11161E] hover:bg-[#171D27] border border-[#1E2533] text-right transition-colors cursor-pointer group"
+                className="p-4 min-h-[76px] rounded-xl bg-[#11161E] hover:bg-[#171D27] border border-[#1E2533] text-right transition-colors cursor-pointer group"
               >
                 <div className="text-[11px] text-[#6E7681] inline-flex items-center justify-end gap-1">
                   <span>Next</span>
                   <ArrowRight className="w-3 h-3" />
                 </div>
-                <div className="text-sm font-semibold text-white group-hover:text-[#F5A623] mt-1 transition-colors">
+                <div className="text-sm font-semibold text-white group-hover:text-[#F5A623] mt-1 transition-colors truncate">
                   {nextDoc.title}
                 </div>
               </button>

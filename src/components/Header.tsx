@@ -8,16 +8,13 @@ import {
   BookOpen,
   X,
   Search,
-  Check,
-  Copy,
   Menu,
   Bell,
   ExternalLink,
 } from 'lucide-react';
-import { AppConfig, formatAddress, getExplorerUrl } from '../lib/solana';
+import { AppConfig, formatAddress, getExplorerUrl, isLikelySolanaSignature } from '../lib/solana';
 import { SolanaLogo } from './SolanaLogo';
-import { OFFICIAL_AIQX_MINT } from '../lib/marketData';
-import { OFFICIAL_TREASURY_WALLET, EarningsRecord } from '../lib/referral-engine';
+import { EarningsRecord } from '../lib/referral-engine';
 
 export type NavigationTab = 'dashboard' | 'tiers' | 'team-picture' | 'terminal' | 'docs';
 
@@ -77,6 +74,10 @@ const NAV_ITEMS: { id: NavigationTab; label: string; icon: FC<{ className?: stri
   { id: 'docs', label: 'Guide', icon: BookOpen },
 ];
 
+const MENU_NAV_ITEMS = NAV_ITEMS.filter(
+  (item) => item.id !== 'tiers' && item.id !== 'team-picture'
+);
+
 export const Header: FC<HeaderProps> = ({
   config,
   activeTab,
@@ -91,12 +92,11 @@ export const Header: FC<HeaderProps> = ({
   payoutHistory = [],
 }) => {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const [copiedMint, setCopiedMint] = useState(false);
   const [showSearchBar, setShowSearchBar] = useState(false);
   const [showPayouts, setShowPayouts] = useState(false);
   const [seenCount, setSeenCount] = useState(0);
   const payoutsRef = useRef<HTMLDivElement>(null);
-  const copyTimerRef = useRef<number | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const prevAccountKeyRef = useRef<string>(accountKey);
 
   useEffect(() => {
@@ -105,14 +105,6 @@ export const Header: FC<HeaderProps> = ({
       prevAccountKeyRef.current = accountKey;
     }
   }, [accountKey]);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
 
   const unseenCount = Math.max(0, payoutHistory.length - seenCount);
 
@@ -128,6 +120,9 @@ export const Header: FC<HeaderProps> = ({
       if (payoutsRef.current && !payoutsRef.current.contains(e.target as Node)) {
         setShowPayouts(false);
       }
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setIsMenuOpen(false);
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     document.addEventListener('mousedown', handleClickOutside);
@@ -136,13 +131,6 @@ export const Header: FC<HeaderProps> = ({
       document.removeEventListener('mousedown', handleClickOutside);
     };
   }, []);
-
-  useEffect(() => {
-    document.body.style.overflow = isMenuOpen ? 'hidden' : '';
-    return () => {
-      document.body.style.overflow = '';
-    };
-  }, [isMenuOpen]);
 
   const handleNavClick = (tab: NavigationTab) => {
     setActiveTab(tab);
@@ -154,22 +142,6 @@ export const Header: FC<HeaderProps> = ({
     if (previewIdInput.trim()) {
       onPreviewSubmit(previewIdInput.trim());
       setShowSearchBar(false);
-    }
-  };
-
-  const handleCopyMint = async () => {
-    try {
-      await navigator.clipboard.writeText(OFFICIAL_AIQX_MINT);
-      setCopiedMint(true);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopiedMint(false);
-        copyTimerRef.current = null;
-      }, 1800);
-    } catch {
-      // Ignore clipboard failures
     }
   };
 
@@ -290,7 +262,7 @@ export const Header: FC<HeaderProps> = ({
                             <span className="font-mono font-bold tabular-nums text-emerald-400">
                               +{Number(item.amount || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
                             </span>
-                            {item.transactionSignature && !item.transactionSignature.startsWith('tx_spl_onchain') && (
+                            {isLikelySolanaSignature(item.transactionSignature) && (
                               <a
                                 href={getExplorerUrl(item.transactionSignature, 'tx', config.network)}
                                 target="_blank"
@@ -340,20 +312,86 @@ export const Header: FC<HeaderProps> = ({
               <WalletMultiButton className="!bg-[#F5A623] hover:!bg-[#e59917] !text-[#0B0E11] !font-bold !h-9 !px-4 !rounded-lg !text-xs !border-none cursor-pointer" />
             </div>
 
-            <button
-              type="button"
-              onClick={() => setIsMenuOpen(true)}
-              className="lg:hidden flex items-center justify-center w-9 h-9 rounded-lg bg-[#11161E] hover:bg-[#171D27] border border-[#1E2533] text-white transition-colors cursor-pointer shrink-0"
-              aria-label="Open menu"
-            >
-              <Menu className="w-4 h-4" />
-            </button>
+            <div className="relative lg:hidden" ref={menuRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPayouts(false);
+                  setShowSearchBar(false);
+                  setIsMenuOpen((prev) => !prev);
+                }}
+                className={`flex items-center justify-center w-9 h-9 rounded-lg border transition-colors cursor-pointer shrink-0 ${
+                  isMenuOpen
+                    ? 'bg-[#171D27] text-[#F5A623] border-[#F5A623]/40'
+                    : 'bg-[#11161E] hover:bg-[#171D27] border-[#1E2533] text-white'
+                }`}
+                aria-label="Open menu"
+                aria-expanded={isMenuOpen}
+              >
+                {isMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+              </button>
+
+              {isMenuOpen && (
+                <div className="absolute right-0 top-full mt-2 w-56 rounded-xl bg-[#11161E] border border-[#1E2533] shadow-2xl overflow-hidden z-50">
+                  <nav className="p-1.5 space-y-0.5" aria-label="Menu navigation">
+                    {MENU_NAV_ITEMS.map((item) => {
+                      const Icon = item.icon;
+                      const isActive = activeTab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => handleNavClick(item.id)}
+                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer text-left ${
+                            isActive
+                              ? 'bg-[#171D27] text-[#F5A623]'
+                              : 'text-[#C9D1D9] hover:text-white hover:bg-[#171D27]/60'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          <span>{item.label}</span>
+                        </button>
+                      );
+                    })}
+
+                    {onOpenTokenGuide && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onOpenTokenGuide();
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-[#8B949E] hover:text-white hover:bg-[#171D27]/60 transition-colors cursor-pointer text-left"
+                      >
+                        <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                        <span>Token Info</span>
+                      </button>
+                    )}
+                  </nav>
+
+                  <div className="p-2.5 border-t border-[#1E2533] space-y-2 bg-[#0D1117]/60">
+                    <div className="flex items-center justify-between text-[11px] text-[#8B949E] px-0.5">
+                      <span className="inline-flex items-center gap-1.5">
+                        <SolanaLogo className="w-3 h-3" />
+                        <span>Balance</span>
+                      </span>
+                      <span className="font-mono tabular-nums text-white font-semibold">
+                        {solBalance.toFixed(3)} SOL
+                      </span>
+                    </div>
+                    <div className="wallet-btn-custom w-full flex justify-center">
+                      <WalletMultiButton className="!w-full !justify-center !bg-[#F5A623] hover:!bg-[#e59917] !text-[#0B0E11] !font-bold !h-8 !px-3 !rounded-lg !text-xs !border-none cursor-pointer" />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
-        {/* Inline Member Lookup Bar */}
+        {/* Overlaid Member Lookup Bar (zero layout shift when toggled) */}
         {showSearchBar && (
-          <div className="border-t border-[#1E2533] bg-[#11161E] py-2.5 px-4">
+          <div className="absolute left-0 right-0 top-full border-b border-[#1E2533] bg-[#11161E]/95 backdrop-blur-md py-2.5 px-4 shadow-2xl z-50">
             <div className="max-w-xl mx-auto flex items-center gap-2">
               <form
                 onSubmit={handlePreviewFormSubmit}
@@ -366,11 +404,11 @@ export const Header: FC<HeaderProps> = ({
                   onChange={(e) => setPreviewIdInput(e.target.value)}
                   placeholder="Enter member ID or wallet address"
                   autoFocus
-                  className="bg-transparent text-white font-mono text-xs flex-1 focus:outline-none placeholder:text-[#4E5766]"
+                  className="bg-transparent text-white font-mono text-xs flex-1 min-w-0 focus:outline-none placeholder:text-[#4E5766]"
                 />
                 <button
                   type="submit"
-                  className="px-3 py-1 rounded-md bg-[#F5A623] hover:bg-[#e59917] text-[#0B0E11] font-semibold text-xs cursor-pointer transition-colors whitespace-nowrap"
+                  className="px-3 py-1 rounded-md bg-[#F5A623] hover:bg-[#e59917] text-[#0B0E11] font-semibold text-xs cursor-pointer transition-colors whitespace-nowrap shrink-0"
                 >
                   View
                 </button>
@@ -379,7 +417,7 @@ export const Header: FC<HeaderProps> = ({
                 type="button"
                 onClick={() => setShowSearchBar(false)}
                 aria-label="Close search"
-                className="p-1.5 rounded-lg text-[#8B949E] hover:text-white hover:bg-[#171D27] cursor-pointer"
+                className="p-1.5 rounded-lg text-[#8B949E] hover:text-white hover:bg-[#171D27] cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -387,120 +425,6 @@ export const Header: FC<HeaderProps> = ({
           </div>
         )}
       </header>
-
-      {/* Mobile Navigation Drawer */}
-      {isMenuOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end">
-          <div
-            className="fixed inset-0 bg-black/75 backdrop-blur-sm"
-            onClick={() => setIsMenuOpen(false)}
-          />
-
-          <div className="relative w-full max-w-xs bg-[#11161E] border-l border-[#1E2533] flex flex-col h-full z-10 overflow-y-auto">
-            <div className="px-5 py-4 border-b border-[#1E2533] flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <img
-                  src="/aiqx-logo.png"
-                  alt="AIQX"
-                  className="w-7 h-7 rounded-full object-cover shrink-0"
-                />
-                <span className="font-bold text-sm text-white">
-                  AIQX <span className="text-[#F5A623] font-medium">Network</span>
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsMenuOpen(false)}
-                aria-label="Close menu"
-                className="p-1.5 rounded-lg text-[#8B949E] hover:text-white hover:bg-[#171D27] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-5 border-b border-[#1E2533] space-y-3">
-              <div className="wallet-btn-custom w-full flex justify-center">
-                <WalletMultiButton className="!w-full !justify-center !bg-[#F5A623] hover:!bg-[#e59917] !text-[#0B0E11] !font-bold !h-10 !px-4 !rounded-lg !text-xs !border-none cursor-pointer" />
-              </div>
-
-              <div className="flex items-center justify-between text-xs text-[#8B949E]">
-                <span className="inline-flex items-center gap-1.5">
-                  <SolanaLogo className="w-3.5 h-3.5" />
-                  <span>Solana</span>
-                </span>
-                <span className="font-mono tabular-nums text-white font-semibold">
-                  {solBalance.toFixed(3)} SOL
-                </span>
-              </div>
-            </div>
-
-            <nav className="p-3 space-y-0.5 flex-1" aria-label="Mobile navigation">
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const isActive = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleNavClick(item.id)}
-                    className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer text-left ${
-                      isActive
-                        ? 'bg-[#171D27] text-[#F5A623]'
-                        : 'text-[#C9D1D9] hover:text-white hover:bg-[#171D27]/60'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-
-              {onOpenTokenGuide && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsMenuOpen(false);
-                    onOpenTokenGuide();
-                  }}
-                  className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium text-[#8B949E] hover:text-white hover:bg-[#171D27]/60 transition-colors cursor-pointer text-left"
-                >
-                  <BookOpen className="w-4 h-4 shrink-0" />
-                  <span>Token Info</span>
-                </button>
-              )}
-            </nav>
-
-            <div className="p-5 border-t border-[#1E2533] space-y-2.5 text-xs">
-              <div className="flex items-center justify-between text-[#8B949E]">
-                <span>Token Mint</span>
-                <button
-                  type="button"
-                  onClick={handleCopyMint}
-                  className="font-mono text-[#C9D1D9] hover:text-[#F5A623] inline-flex items-center gap-1 cursor-pointer"
-                >
-                  {copiedMint ? (
-                    <>
-                      <Check className="w-3 h-3 text-emerald-400" />
-                      <span className="text-emerald-400">Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3" />
-                      <span>{formatAddress(OFFICIAL_AIQX_MINT)}</span>
-                    </>
-                  )}
-                </button>
-              </div>
-              <div className="flex items-center justify-between text-[#8B949E]">
-                <span>Treasury</span>
-                <span className="font-mono text-[#C9D1D9]">
-                  {formatAddress(OFFICIAL_TREASURY_WALLET)}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </>
   );
 };
