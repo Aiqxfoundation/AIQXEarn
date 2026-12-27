@@ -21,14 +21,53 @@ import {
 } from './lib/solana';
 import { dedupedFetchJson, isWithinCooldown } from './lib/fetchGuard';
 import {
+  getFastCache,
+  setFastCache,
+  clearFastCacheByPrefix,
+  prefetchJson,
+} from './lib/fastCache';
+import {
   PoolMetrics,
   EMPTY_POOL_METRICS,
   VERIFIED_POOL_ADDRESS,
+  OFFICIAL_AIQX_MINT,
 } from './lib/marketData';
 import { UserRecord, EarningsRecord } from './lib/referral-engine';
 import { AlertTriangle, X } from 'lucide-react';
 
-const EMPTY_EARNINGS = {
+interface EarningsPayload {
+  l1Earnings: number;
+  l2Earnings: number;
+  l3Earnings: number;
+  crossoverEarnings?: number;
+  crossoverCount?: number;
+  uplineRecycleEarnings?: number;
+  downlineRewardEarnings?: number;
+  contributionEarnings?: number;
+  totalEarnings: number;
+  categoryCounts?: {
+    l1Count: number;
+    l2Count: number;
+    l3Count: number;
+    crossoverCount: number;
+    recycleCount: number;
+    leaderCount: number;
+    grantCount: number;
+  };
+  latestByCategory?: {
+    direct?: EarningsRecord | null;
+    l2?: EarningsRecord | null;
+    l3?: EarningsRecord | null;
+    crossover?: EarningsRecord | null;
+    recycle?: EarningsRecord | null;
+    leader?: EarningsRecord | null;
+    grant?: EarningsRecord | null;
+    any?: EarningsRecord | null;
+  };
+  history: EarningsRecord[];
+}
+
+const EMPTY_EARNINGS: EarningsPayload = {
   l1Earnings: 0,
   l2Earnings: 0,
   l3Earnings: 0,
@@ -54,36 +93,44 @@ function AppContent() {
   const { connection } = useConnection();
   const { notice, clearNotice } = useWalletNotice();
 
+  const [initialRootCache] = useState<any>(() => getFastCache('user:1', 300_000));
   const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
-  const [activeTab, setActiveTab] = useState<NavigationTab>('dashboard');
+  const [activeTab, setActiveTabState] = useState<NavigationTab>('dashboard');
+  const [visitedTabs, setVisitedTabs] = useState<Set<NavigationTab>>(
+    () => new Set<NavigationTab>(['dashboard'])
+  );
+  const setActiveTab = useCallback((tab: NavigationTab) => {
+    setVisitedTabs((prev) => {
+      if (prev.has(tab)) return prev;
+      const next = new Set(prev);
+      next.add(tab);
+      return next;
+    });
+    setActiveTabState(tab);
+    if (tab === 'terminal' && typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+    }
+  }, []);
   const [selectedTierLevel, setSelectedTierLevel] = useState<number>(1);
   const [isActivatingTier, setIsActivatingTier] = useState<boolean>(false);
-  const [isTokenGuideOpen, setIsTokenGuideOpen] = useState<boolean>(false);
   const [isJoinModalOpen, setIsJoinModalOpen] = useState<boolean>(false);
   const [appError, setAppError] = useState<string | null>(null);
-  const [isLoadingMember, setIsLoadingMember] = useState<boolean>(true);
+  const [isLoadingMember, setIsLoadingMember] = useState<boolean>(() => !initialRootCache?.user);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
 
   // Real On-Chain Pool Metrics (Raydium v3 + Solana RPC)
-  const [poolMetrics, setPoolMetrics] = useState<PoolMetrics>(EMPTY_POOL_METRICS);
+  const [poolMetrics, setPoolMetrics] = useState<PoolMetrics>(
+    () => getFastCache<PoolMetrics>('poolMetrics', 300_000) || EMPTY_POOL_METRICS
+  );
   const [isPoolLoading, setIsPoolLoading] = useState<boolean>(false);
   const [poolError, setPoolError] = useState<string | null>(null);
 
   // Connected User State
   const [isRegistered, setIsRegistered] = useState<boolean>(false);
   const [userData, setUserData] = useState<UserRecord | null>(null);
-  const [earningsData, setEarningsData] = useState<{
-    l1Earnings: number;
-    l2Earnings: number;
-    l3Earnings: number;
-    crossoverEarnings?: number;
-    crossoverCount?: number;
-    contributionEarnings?: number;
-    totalEarnings: number;
-    uplineRecycleEarnings?: number;
-    downlineRewardEarnings?: number;
-    history: EarningsRecord[];
-  }>(EMPTY_EARNINGS);
+  const [earningsData, setEarningsData] = useState<EarningsPayload>(EMPTY_EARNINGS);
   const [referralsData, setReferralsData] = useState<{
     l1Count: number;
     l2Count: number;
@@ -99,9 +146,15 @@ function AppContent() {
   // Member Lookup State
   const [previewIdInput, setPreviewIdInput] = useState<string>('');
   const [isPreviewMode, setIsPreviewMode] = useState<boolean>(false);
-  const [previewUserData, setPreviewUserData] = useState<UserRecord | null>(null);
-  const [previewEarningsData, setPreviewEarningsData] = useState<typeof EMPTY_EARNINGS | null>(null);
-  const [previewReferralsData, setPreviewReferralsData] = useState<typeof EMPTY_REFERRALS | null>(null);
+  const [previewUserData, setPreviewUserData] = useState<UserRecord | null>(
+    () => initialRootCache?.user || null
+  );
+  const [previewEarningsData, setPreviewEarningsData] = useState<EarningsPayload | null>(
+    () => initialRootCache?.earnings || null
+  );
+  const [previewReferralsData, setPreviewReferralsData] = useState<typeof EMPTY_REFERRALS | null>(
+    () => initialRootCache?.referrals || null
+  );
 
   const [aiqxBalance, setAiqxBalance] = useState<number>(0);
   const [solBalance, setSolBalance] = useState<number>(0);
@@ -130,7 +183,7 @@ function AppContent() {
       const { ok, data } = await dedupedFetchJson<any>('/api/market/pool');
       if (ok && data && data.success) {
         lastPoolFetchRef.current = Date.now();
-        setPoolMetrics({
+        const nextMetrics: PoolMetrics = {
           address: data.poolAddress || VERIFIED_POOL_ADDRESS,
           name: data.name || 'AIQX / SOL',
           baseTokenPriceUsd: Number(data.baseTokenPriceUsd) || 0,
@@ -165,7 +218,9 @@ function AppContent() {
           source: data.source,
           loaded: true,
           updatedAt: Date.now(),
-        });
+        };
+        setPoolMetrics(nextMetrics);
+        setFastCache('poolMetrics', nextMetrics, { persist: true });
         setPoolError(null);
       } else {
         setPoolError(data?.error || 'Live market data is temporarily unavailable.');
@@ -202,12 +257,31 @@ function AppContent() {
       }
 
       const seq = ++previewLoadSeqRef.current;
-      setIsLoadingMember(true);
+      const cacheKey = `user:${trimmed}`;
+      const cached = getFastCache<any>(cacheKey, 300_000);
+      if (cached && cached.user) {
+        setPreviewUserData(cached.user);
+        setPreviewEarningsData(cached.earnings || EMPTY_EARNINGS);
+        setPreviewReferralsData(cached.referrals || EMPTY_REFERRALS);
+        setIsLoadingMember(false);
+        if (enterPreviewMode) {
+          setIsPreviewMode(true);
+          if (navigateToDashboard) {
+            setActiveTab('dashboard');
+          }
+        }
+      } else {
+        setIsLoadingMember(true);
+      }
+
       try {
-        const { ok, data } = await dedupedFetchJson<any>(`/api/user/${encodeURIComponent(trimmed)}`);
+        const { ok, data } = await dedupedFetchJson<any>(
+          `/api/user/${encodeURIComponent(trimmed)}?compact=1`
+        );
         if (seq !== previewLoadSeqRef.current) return false;
 
         if (ok && data && data.success && data.user) {
+          setFastCache(cacheKey, data, { persist: true });
           setPreviewUserData(data.user);
           setPreviewEarningsData(data.earnings || EMPTY_EARNINGS);
           setPreviewReferralsData(data.referrals || EMPTY_REFERRALS);
@@ -218,6 +292,10 @@ function AppContent() {
               setActiveTab('dashboard');
             }
           }
+          return true;
+        }
+
+        if (cached && cached.user) {
           return true;
         }
 
@@ -232,15 +310,17 @@ function AppContent() {
       } catch (err) {
         if (seq !== previewLoadSeqRef.current) return false;
         console.warn('Failed to load member:', err);
-        setAppError('Unable to reach the server. Please try again.');
-        return false;
+        if (!cached?.user) {
+          setAppError('Unable to reach the server. Please try again.');
+        }
+        return Boolean(cached?.user);
       } finally {
         if (seq === previewLoadSeqRef.current) {
           setIsLoadingMember(false);
         }
       }
     },
-    []
+    [setActiveTab]
   );
 
   // Initial load + visibility-aware pool polling (NO background wallet balance polling)
@@ -248,6 +328,22 @@ function AppContent() {
     loadPlatformData();
     loadPoolMetrics();
     loadPreviewMember('1', false, false);
+
+    // Silently warm cache for secondary tabs during idle moment so first switch is instant
+    const prefetchTimer = window.setTimeout(() => {
+      prefetchJson(
+        `/api/matrix/slot-detail?id=1&level=1&traceOffset=0&traceLimit=50`,
+        'slot:1:1',
+        true
+      );
+      prefetchJson(
+        `/api/market/ohlcv?pool=${encodeURIComponent(VERIFIED_POOL_ADDRESS)}&token=${encodeURIComponent(OFFICIAL_AIQX_MINT)}&timeframe=day&aggregate=1&limit=300&currency=usd`,
+        `ohlcv:${VERIFIED_POOL_ADDRESS}:1D`,
+        false
+      );
+      prefetchJson(`/api/team/picture/1?summary=1`, 'team:summary:1', false);
+      prefetchJson('/api/token/details', 'token:details', true);
+    }, 450);
 
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -264,6 +360,7 @@ function AppContent() {
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      window.clearTimeout(prefetchTimer);
       clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
@@ -284,10 +381,19 @@ function AppContent() {
     }
 
     const walletAddress = publicKey.toBase58();
+    const walletCacheKey = `user:${walletAddress}`;
+    const cachedWallet = getFastCache<any>(walletCacheKey, 300_000);
+    if (cachedWallet && cachedWallet.registered && cachedWallet.user) {
+      setIsRegistered(true);
+      setUserData(cachedWallet.user);
+      setEarningsData(cachedWallet.earnings || EMPTY_EARNINGS);
+      setReferralsData(cachedWallet.referrals || EMPTY_REFERRALS);
+    }
+
     try {
       const [balanceRes, userRes] = await Promise.allSettled([
         fetchWalletBalancesViaApi(walletAddress, { force: forceFreshBalance }),
-        dedupedFetchJson<any>(`/api/user/${encodeURIComponent(walletAddress)}`),
+        dedupedFetchJson<any>(`/api/user/${encodeURIComponent(walletAddress)}?compact=1`),
       ]);
       if (seq !== userLoadSeqRef.current) return;
 
@@ -301,11 +407,12 @@ function AppContent() {
       if (userRes.status === 'fulfilled') {
         const { ok, data } = userRes.value;
         if (ok && data && data.success && data.registered && data.user) {
+          setFastCache(walletCacheKey, data, { persist: true });
           setIsRegistered(true);
           setUserData(data.user);
           setEarningsData(data.earnings || EMPTY_EARNINGS);
           setReferralsData(data.referrals || EMPTY_REFERRALS);
-        } else {
+        } else if (ok && data && data.success && data.registered === false) {
           setIsRegistered(false);
           setUserData(null);
           setEarningsData(EMPTY_EARNINGS);
@@ -423,6 +530,8 @@ function AppContent() {
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data && data.success) {
+        clearFastCacheByPrefix('user:');
+        clearFastCacheByPrefix('slot:');
         await Promise.all([loadUserData(true), loadPlatformData(), loadPoolMetrics()]);
         setActiveTab('tiers');
       } else {
@@ -444,6 +553,8 @@ function AppContent() {
     lastManualRefreshRef.current = Date.now();
     setIsRefreshing(true);
     try {
+      clearFastCacheByPrefix('user:');
+      clearFastCacheByPrefix('slot:');
       const tasks: Promise<unknown>[] = [loadPlatformData(), loadPoolMetrics(), loadUserData(true)];
       if (displayUser?.id && (isPreviewMode || !userData)) {
         tasks.push(loadPreviewMember(String(displayUser.id), isPreviewMode, false));
@@ -466,7 +577,7 @@ function AppContent() {
         baseTokenPriceUsd={poolMetrics.baseTokenPriceUsd}
         aiqxBalance={aiqxBalance}
         solBalance={solBalance}
-        onOpenTokenGuide={() => setIsTokenGuideOpen(true)}
+        onOpenTokenGuide={() => setActiveTab('token-info')}
         previewIdInput={previewIdInput}
         setPreviewIdInput={setPreviewIdInput}
         onPreviewSubmit={handlePreviewSubmit}
@@ -542,85 +653,107 @@ function AppContent() {
           </div>
         )}
 
-        {activeTab === 'dashboard' && displayUser && (
-          <AiqxDashboard
-            config={config}
-            user={displayUser}
-            earnings={displayEarnings}
-            referrals={displayReferrals}
-            aiqxBalance={aiqxBalance}
-            solBalance={solBalance}
-            baseTokenPriceUsd={poolMetrics.baseTokenPriceUsd}
-            isPreviewMode={isPreviewMode}
-            isReadOnly={isReadOnlyAccount}
-            isRefreshing={isRefreshing}
-            onExitPreview={handleClearPreview}
-            onPreviewMemberId={(id) => {
-              setPreviewIdInput(String(id));
-              loadPreviewMember(String(id), true, true);
-            }}
-            onNavigateToDocs={() => setActiveTab('docs')}
-            onNavigateToTeamPicture={() => setActiveTab('team-picture')}
-            onNavigateToJoin={() => setIsJoinModalOpen(true)}
-            onInspectTierLevel={(level) => {
-              setSelectedTierLevel(level);
-              setActiveTab('tiers');
-            }}
-            onRefreshData={handleRefreshAll}
-          />
+        {visitedTabs.has('dashboard') && displayUser && (
+          <div className={activeTab === 'dashboard' ? '' : 'hidden'}>
+            <AiqxDashboard
+              config={config}
+              user={displayUser}
+              earnings={displayEarnings}
+              referrals={displayReferrals}
+              aiqxBalance={aiqxBalance}
+              solBalance={solBalance}
+              baseTokenPriceUsd={poolMetrics.baseTokenPriceUsd}
+              isPreviewMode={isPreviewMode}
+              isReadOnly={isReadOnlyAccount}
+              isRefreshing={isRefreshing}
+              onExitPreview={handleClearPreview}
+              onPreviewMemberId={(id) => {
+                setPreviewIdInput(String(id));
+                loadPreviewMember(String(id), true, true);
+              }}
+              onNavigateToDocs={() => setActiveTab('docs')}
+              onNavigateToTeamPicture={() => setActiveTab('team-picture')}
+              onNavigateToJoin={() => setIsJoinModalOpen(true)}
+              onInspectTierLevel={(level) => {
+                setSelectedTierLevel(level);
+                setActiveTab('tiers');
+              }}
+              onRefreshData={handleRefreshAll}
+            />
+          </div>
         )}
 
-        {activeTab === 'tiers' && displayUser && (
-          <NetworkGrowthPage
-            config={config}
-            user={displayUser}
-            selectedLevel={selectedTierLevel}
-            onSelectLevel={setSelectedTierLevel}
-            onActivateTier={handleActivateTier}
-            onPreviewMemberId={(id) => {
-              setPreviewIdInput(String(id));
-              loadPreviewMember(String(id), true, true);
-            }}
-            onBack={() => setActiveTab('dashboard')}
-            isActivating={isActivatingTier}
-            isReadOnly={isReadOnlyAccount}
-            baseTokenPriceUsd={poolMetrics.baseTokenPriceUsd}
-          />
+        {visitedTabs.has('tiers') && displayUser && (
+          <div className={activeTab === 'tiers' ? '' : 'hidden'}>
+            <NetworkGrowthPage
+              config={config}
+              user={displayUser}
+              selectedLevel={selectedTierLevel}
+              onSelectLevel={setSelectedTierLevel}
+              onActivateTier={handleActivateTier}
+              onPreviewMemberId={(id) => {
+                setPreviewIdInput(String(id));
+                loadPreviewMember(String(id), true, true);
+              }}
+              onBack={() => setActiveTab('dashboard')}
+              isActivating={isActivatingTier}
+              isReadOnly={isReadOnlyAccount}
+              baseTokenPriceUsd={poolMetrics.baseTokenPriceUsd}
+            />
+          </div>
         )}
 
-        {activeTab === 'team-picture' && (
-          <TotalTeamPicture
-            config={config}
-            currentUser={displayUser}
-            referrals={displayReferrals}
-            onPreviewMemberId={(id) => {
-              setPreviewIdInput(String(id));
-              loadPreviewMember(String(id), true, true);
-            }}
-            onBack={() => setActiveTab('dashboard')}
-          />
+        {visitedTabs.has('team-picture') && (
+          <div className={activeTab === 'team-picture' ? '' : 'hidden'}>
+            <TotalTeamPicture
+              config={config}
+              currentUser={displayUser}
+              referrals={displayReferrals}
+              onPreviewMemberId={(id) => {
+                setPreviewIdInput(String(id));
+                loadPreviewMember(String(id), true, true);
+              }}
+              onBack={() => setActiveTab('dashboard')}
+            />
+          </div>
         )}
 
-        {activeTab === 'terminal' && (
-          <DexTerminalPage
-            poolMetrics={poolMetrics}
-            poolError={poolError}
-            isPoolLoading={isPoolLoading}
-            solBalance={solBalance}
-            aiqxBalance={aiqxBalance}
-            onRefreshPool={loadPoolMetrics}
-            onRefreshBalances={() => loadUserData(true)}
-            onBack={() => setActiveTab('dashboard')}
-          />
+        {visitedTabs.has('terminal') && (
+          <div className={activeTab === 'terminal' ? '' : 'hidden'}>
+            <DexTerminalPage
+              poolMetrics={poolMetrics}
+              poolError={poolError}
+              isPoolLoading={isPoolLoading}
+              solBalance={solBalance}
+              aiqxBalance={aiqxBalance}
+              onRefreshPool={loadPoolMetrics}
+              onRefreshBalances={() => loadUserData(true)}
+              onBack={() => setActiveTab('dashboard')}
+            />
+          </div>
         )}
 
-        {activeTab === 'docs' && (
-          <DocsSection
-            config={config}
-            onNavigateToGrowth={() => setActiveTab('tiers')}
-            onNavigateToJoin={() => setIsJoinModalOpen(true)}
-            onBack={() => setActiveTab('dashboard')}
-          />
+        {visitedTabs.has('docs') && (
+          <div className={activeTab === 'docs' ? '' : 'hidden'}>
+            <DocsSection
+              config={config}
+              onNavigateToGrowth={() => setActiveTab('tiers')}
+              onNavigateToJoin={() => setIsJoinModalOpen(true)}
+              onBack={() => setActiveTab('dashboard')}
+            />
+          </div>
+        )}
+
+        {visitedTabs.has('token-info') && (
+          <div className={activeTab === 'token-info' ? '' : 'hidden'}>
+            <TokenGuideModal
+              config={config}
+              poolMetrics={poolMetrics}
+              tokenPriceUsd={poolMetrics.baseTokenPriceUsd}
+              onNavigateToTrade={() => setActiveTab('terminal')}
+              onBack={() => setActiveTab('dashboard')}
+            />
+          </div>
         )}
       </main>
 
@@ -648,6 +781,9 @@ function AppContent() {
                 solBalance={solBalance}
                 isRegistered={isRegistered}
                 onJoinSuccess={() => {
+                  clearFastCacheByPrefix('user:');
+                  clearFastCacheByPrefix('slot:');
+                  clearFastCacheByPrefix('team:');
                   loadUserData(true);
                   loadPlatformData();
                   setIsJoinModalOpen(false);
@@ -675,15 +811,6 @@ function AppContent() {
           </p>
         </div>
       </footer>
-
-      <TokenGuideModal
-        isOpen={isTokenGuideOpen}
-        onClose={() => setIsTokenGuideOpen(false)}
-        config={config}
-        poolMetrics={poolMetrics}
-        tokenPriceUsd={poolMetrics.baseTokenPriceUsd}
-        onNavigateToTrade={() => setActiveTab('terminal')}
-      />
     </div>
   );
 }

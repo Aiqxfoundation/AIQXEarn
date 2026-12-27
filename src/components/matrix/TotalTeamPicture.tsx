@@ -1,54 +1,57 @@
-import React, { FC, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
+import React, { FC, useState, useEffect, useCallback, useRef } from 'react';
 import {
   ExternalLink,
   Copy,
   Check,
   RefreshCw,
-  ZoomIn,
-  ZoomOut,
-  RotateCcw,
   Search,
   X,
   ArrowUpRight,
   ArrowLeft,
+  ChevronRight,
+  ChevronLeft,
+  GitBranch,
 } from 'lucide-react';
 import { UserRecord } from '../../lib/referral-engine';
 import { AppConfig, formatAddress, getExplorerUrl } from '../../lib/solana';
 import { GROWTH_TIERS } from '../../lib/tiers';
 
-interface TeamMemberNode {
+interface TeamNode {
   id: number;
   wallet: string;
   sponsorId: number | null;
   joinTime: string;
   activeLevels: number[];
   maxActiveSlot: number;
-  subDownlines?: TeamMemberNode[];
   directSubCount?: number;
+  totalSubCount?: number;
 }
 
-interface TeamPictureData {
-  rootUser: {
-    id: number;
-    wallet: string;
-    sponsorId: number | null;
-    joinTime: string;
-    activeLevels: number[];
-    maxActiveSlot: number;
+interface TeamMetrics {
+  totalTeamCount: number;
+  allDepthTotalCount?: number;
+  deeperCount?: number;
+  directCount: number;
+  secondGenCount: number;
+  thirdGenCount: number;
+}
+
+interface TeamSummaryData {
+  rootUser: TeamNode & {
     totalTeamCount: number;
     allDepthTotalCount?: number;
     directPartnersCount: number;
   };
-  directPartners: TeamMemberNode[];
-  thirdGenMembers?: TeamMemberNode[];
-  metrics: {
-    totalTeamCount: number;
-    allDepthTotalCount?: number;
-    deeperCount?: number;
-    directCount: number;
-    secondGenCount: number;
-    thirdGenCount: number;
-  };
+  metrics: TeamMetrics;
+}
+
+interface ChildPageState {
+  items: TeamNode[];
+  total: number;
+  hasMore: boolean;
+  loading: boolean;
+  loadingMore: boolean;
+  error: string | null;
 }
 
 interface MemberRow {
@@ -59,6 +62,7 @@ interface MemberRow {
   activeLevels: number[];
   joinTime: string;
   sponsorId: number | null;
+  directSubCount?: number;
 }
 
 interface TotalTeamPictureProps {
@@ -80,6 +84,18 @@ interface TotalTeamPictureProps {
   onBack?: () => void;
 }
 
+const TREE_PAGE_SIZE = 30;
+const MEMBERS_PAGE_SIZE = 50;
+
+const EMPTY_CHILD_PAGE: ChildPageState = {
+  items: [],
+  total: 0,
+  hasMore: false,
+  loading: false,
+  loadingMore: false,
+  error: null,
+};
+
 const formatJoinDate = (iso?: string): string => {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -87,7 +103,6 @@ const formatJoinDate = (iso?: string): string => {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 };
 
-// Cohesive ascending 5-bar micro-signal matching Dashboard & Grow
 const TierBars: FC<{ activeLevels: number[]; showCount?: boolean }> = ({
   activeLevels,
   showCount = true,
@@ -123,6 +138,159 @@ const TierBars: FC<{ activeLevels: number[]; showCount?: boolean }> = ({
   );
 };
 
+interface ExplorerColumnProps {
+  title: string;
+  share: string;
+  accentClass: string;
+  totalCount: number;
+  state: ChildPageState;
+  parentSelected: boolean;
+  emptyPrompt: string;
+  emptyMessage: string;
+  selectedId: number | null;
+  onSelect: (node: TeamNode) => void;
+  onLoadMore: () => void;
+  onRetry: () => void;
+}
+
+const ExplorerColumn: FC<ExplorerColumnProps> = ({
+  title,
+  share,
+  accentClass,
+  totalCount,
+  state,
+  parentSelected,
+  emptyPrompt,
+  emptyMessage,
+  selectedId,
+  onSelect,
+  onLoadMore,
+  onRetry,
+}) => {
+  const effectiveTotal = parentSelected ? Math.max(totalCount, state.total) : 0;
+
+  return (
+    <div className="flex flex-col h-[320px] md:h-full min-h-0 border-b md:border-b-0 md:border-r last:border-b-0 last:md:border-r-0 border-[#1E2533] bg-[#0B0E11]/40">
+      {/* Column Header */}
+      <div className="shrink-0 h-11 px-4 border-b border-[#1E2533] bg-[#0D1117]/80 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className={`text-xs font-semibold ${accentClass}`}>{title}</span>
+          <span className="text-[11px] font-mono text-[#6E7681]">{share}</span>
+        </div>
+        <span className="font-mono text-[11px] tabular-nums text-[#8B949E]">
+          {parentSelected ? effectiveTotal.toLocaleString() : '—'}
+        </span>
+      </div>
+
+      {/* Scrollable Node List */}
+      <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#171D27]">
+        {!parentSelected ? (
+          <div className="h-full flex items-center justify-center px-5 text-center text-xs text-[#5C6678]">
+            {emptyPrompt}
+          </div>
+        ) : state.loading ? (
+          <div className="p-3 space-y-2">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <div
+                key={i}
+                className="h-[58px] rounded-xl bg-[#11161E] border border-[#1E2533] animate-pulse"
+              />
+            ))}
+          </div>
+        ) : state.error ? (
+          <div className="h-full flex flex-col items-center justify-center gap-2 px-5 text-center">
+            <span className="text-xs text-rose-300">{state.error}</span>
+            <button
+              type="button"
+              onClick={onRetry}
+              className="px-3 py-1.5 rounded-lg bg-[#171D28] hover:bg-[#1E2533] text-xs font-medium text-white transition-colors cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        ) : state.items.length === 0 ? (
+          <div className="h-full flex items-center justify-center px-5 text-center text-xs text-[#5C6678]">
+            {emptyMessage}
+          </div>
+        ) : (
+          <>
+            {state.items.map((node) => {
+              const isSelected = selectedId === node.id;
+              const childCount = node.directSubCount ?? 0;
+              const teamCount = node.totalSubCount ?? 0;
+
+              return (
+                <button
+                  key={node.id}
+                  type="button"
+                  onClick={() => onSelect(node)}
+                  className={`w-full px-4 py-3 text-left transition-colors cursor-pointer flex items-center justify-between gap-3 ${
+                    isSelected
+                      ? 'bg-[#F5A623]/10 border-l-2 border-l-[#F5A623]'
+                      : 'hover:bg-[#131822] border-l-2 border-l-transparent'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`font-mono text-xs font-bold tabular-nums ${
+                          isSelected ? 'text-[#F5A623]' : 'text-white'
+                        }`}
+                      >
+                        ID {node.id}
+                      </span>
+                      <span className="font-mono text-[11px] text-[#6E7681] truncate">
+                        {node.wallet ? formatAddress(node.wallet, 4) : 'Protected'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <TierBars activeLevels={node.activeLevels || []} showCount />
+                      {teamCount > childCount && (
+                        <span className="font-mono text-[10px] tabular-nums text-[#7D8590]">
+                          {teamCount.toLocaleString()} team
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="shrink-0 flex items-center gap-1.5">
+                    {childCount > 0 ? (
+                      <span className="inline-flex items-center gap-0.5 px-2 py-1 rounded-md bg-[#11161E] border border-[#1E2533] font-mono text-[11px] tabular-nums text-[#C9D1D9]">
+                        {childCount.toLocaleString()}
+                        <ChevronRight className="w-3 h-3 text-[#6E7681]" />
+                      </span>
+                    ) : (
+                      <span className="font-mono text-[10px] text-[#4E5766]">0</span>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+
+            {state.hasMore && (
+              <div className="p-3 bg-[#0B0E11]/60">
+                <button
+                  type="button"
+                  onClick={onLoadMore}
+                  disabled={state.loadingMore}
+                  className="w-full py-2 rounded-lg bg-[#11161E] hover:bg-[#171D28] border border-[#1E2533] text-xs font-medium text-[#C9D1D9] hover:text-white transition-colors cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-2"
+                >
+                  {state.loadingMore && <RefreshCw className="w-3 h-3 animate-spin" />}
+                  <span>
+                    {state.loadingMore
+                      ? 'Loading…'
+                      : `Load more (${(state.total - state.items.length).toLocaleString()} left)`}
+                  </span>
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
+
 export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
   config,
   currentUser,
@@ -131,422 +299,346 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
   onBack,
 }) => {
   const [viewMode, setViewMode] = useState<'tree' | 'members'>('tree');
-  const [lineFilter, setLineFilter] = useState<'all' | 'L1' | 'L2' | 'L3'>('all');
-  const [searchQuery, setSearchQuery] = useState<string>('');
   const [viewedTarget, setViewedTarget] = useState<string | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
-  const [teamData, setTeamData] = useState<TeamPictureData | null>(null);
+  const [jumpInput, setJumpInput] = useState<string>('');
+  const [copiedWallet, setCopiedWallet] = useState<string | null>(null);
+
+  // Summary state (tiny ~2 KB response)
+  const [summaryLoading, setSummaryLoading] = useState<boolean>(true);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [summaryData, setSummaryData] = useState<TeamSummaryData | null>(null);
+
+  // Selected branch path inside 3-Column Progressive Explorer
+  const [selectedL1, setSelectedL1] = useState<TeamNode | null>(null);
+  const [selectedL2, setSelectedL2] = useState<TeamNode | null>(null);
   const [selectedMember, setSelectedMember] = useState<{
     id: number;
     wallet: string;
     line: string;
     activeLevels: number[];
     joinTime: string;
+    directSubCount?: number;
   } | null>(null);
-  const [copiedWallet, setCopiedWallet] = useState<string | null>(null);
 
-  // Interactive chart-style tree viewport state (focal-point zoom + pan + pinch)
-  const MIN_ZOOM = 0.15;
-  const MAX_ZOOM = 6;
-  const [viewportTransform, setViewportTransform] = useState<{
-    x: number;
-    y: number;
-    scale: number;
-  }>({ x: 0, y: 0, scale: 1 });
-  const [isSmoothZoom, setIsSmoothZoom] = useState<boolean>(false);
-  const [isDragging, setIsDragging] = useState<boolean>(false);
-  const [hasFitted, setHasFitted] = useState<boolean>(false);
+  // Progressive child pages for L1 / L2 / L3 columns
+  const [l1State, setL1State] = useState<ChildPageState>(EMPTY_CHILD_PAGE);
+  const [l2State, setL2State] = useState<ChildPageState>(EMPTY_CHILD_PAGE);
+  const [l3State, setL3State] = useState<ChildPageState>(EMPTY_CHILD_PAGE);
 
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const treeContentRef = useRef<HTMLDivElement | null>(null);
-  const transformRef = useRef<{ x: number; y: number; scale: number }>({ x: 0, y: 0, scale: 1 });
-  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
-  const dragStartRef = useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    originX: number;
-    originY: number;
-    captured: boolean;
-    moved: boolean;
-  } | null>(null);
-  const suppressClickRef = useRef<boolean>(false);
-  const smoothTimerRef = useRef<number | null>(null);
+  // Client-side cache for fetched child lists keyed by `${parentId}`
+  const childCacheRef = useRef<Map<number, { items: TeamNode[]; total: number; hasMore: boolean }>>(
+    new Map()
+  );
+  const summarySeqRef = useRef<number>(0);
+  const colSeqRef = useRef<{ l1: number; l2: number; l3: number }>({ l1: 0, l2: 0, l3: 0 });
 
-  const applyTransform = useCallback(
-    (next: { x: number; y: number; scale: number }, smooth = false) => {
-      transformRef.current = next;
-      if (smoothTimerRef.current !== null) {
-        window.clearTimeout(smoothTimerRef.current);
-        smoothTimerRef.current = null;
+  // Server-side paginated Members table state
+  const [lineFilter, setLineFilter] = useState<'all' | 'L1' | 'L2' | 'L3'>('all');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [debouncedQuery, setDebouncedQuery] = useState<string>('');
+  const [membersPage, setMembersPage] = useState<number>(0);
+  const [membersState, setMembersState] = useState<{
+    rows: MemberRow[];
+    totalFiltered: number;
+    loading: boolean;
+    error: string | null;
+  }>({ rows: [], totalFiltered: 0, loading: false, error: null });
+  const membersSeqRef = useRef<number>(0);
+
+  const activeRootTarget = viewedTarget || (currentUser?.id ? String(currentUser.id) : currentUser?.wallet || '1');
+
+  // Debounce member search input so typing never hammers the API
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      setDebouncedQuery(searchQuery.trim());
+      setMembersPage(0);
+    }, 200);
+    return () => window.clearTimeout(t);
+  }, [searchQuery]);
+
+  const fetchChildrenPage = useCallback(
+    async (
+      parentId: number,
+      column: 'l1' | 'l2' | 'l3',
+      offset: number,
+      append: boolean,
+      forceFresh = false
+    ) => {
+      const setColState = column === 'l1' ? setL1State : column === 'l2' ? setL2State : setL3State;
+
+      // Return instant cached first page when switching back to a previously opened node
+      if (!append && offset === 0 && !forceFresh && childCacheRef.current.has(parentId)) {
+        const cached = childCacheRef.current.get(parentId)!;
+        setColState({
+          items: cached.items,
+          total: cached.total,
+          hasMore: cached.hasMore,
+          loading: false,
+          loadingMore: false,
+          error: null,
+        });
+        return;
       }
-      if (smooth) {
-        setIsSmoothZoom(true);
-        smoothTimerRef.current = window.setTimeout(() => {
-          setIsSmoothZoom(false);
-          smoothTimerRef.current = null;
-        }, 200);
-      } else {
-        setIsSmoothZoom(false);
+
+      const seq = ++colSeqRef.current[column];
+      setColState((prev) => ({
+        ...prev,
+        loading: !append,
+        loadingMore: append,
+        error: null,
+        ...(append ? {} : { items: [], hasMore: false }),
+      }));
+
+      try {
+        const res = await fetch(
+          `/api/team/children/${encodeURIComponent(String(parentId))}?offset=${offset}&limit=${TREE_PAGE_SIZE}`
+        );
+        const json = await res.json();
+        if (seq !== colSeqRef.current[column]) return;
+
+        if (!res.ok || !json?.success) {
+          setColState((prev) => ({
+            ...prev,
+            loading: false,
+            loadingMore: false,
+            error: json?.error || 'Could not load members.',
+          }));
+          return;
+        }
+
+        const newItems: TeamNode[] = Array.isArray(json.children) ? json.children : [];
+        const total = Number(json.total) || 0;
+        const hasMore = Boolean(json.hasMore);
+
+        setColState((prev) => {
+          const merged = append ? [...prev.items, ...newItems] : newItems;
+          childCacheRef.current.set(parentId, { items: merged, total, hasMore });
+          return {
+            items: merged,
+            total,
+            hasMore,
+            loading: false,
+            loadingMore: false,
+            error: null,
+          };
+        });
+      } catch (err: any) {
+        if (seq !== colSeqRef.current[column]) return;
+        setColState((prev) => ({
+          ...prev,
+          loading: false,
+          loadingMore: false,
+          error: err?.message || 'Unable to load branch.',
+        }));
       }
-      setViewportTransform(next);
     },
     []
   );
 
-  const zoomAtClientPoint = useCallback(
-    (nextScaleRaw: number, clientX: number, clientY: number, smooth = false) => {
-      const vp = viewportRef.current;
-      if (!vp) return;
-      const rect = vp.getBoundingClientRect();
-      const px = clientX - rect.left;
-      const py = clientY - rect.top;
-      const current = transformRef.current;
-      const nextScale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, nextScaleRaw));
-      if (Math.abs(nextScale - current.scale) < 0.0001) return;
-      const ratio = nextScale / current.scale;
-      applyTransform(
-        {
-          x: px - (px - current.x) * ratio,
-          y: py - (py - current.y) * ratio,
-          scale: nextScale,
-        },
-        smooth
-      );
-    },
-    [applyTransform]
-  );
+  // Load lightweight summary (?summary=1) + first page of L1 children
+  const loadRootSummary = useCallback(
+    async (targetOverride?: string, forceFresh = false) => {
+      const target = targetOverride ?? activeRootTarget;
+      const seq = ++summarySeqRef.current;
+      setSummaryLoading(true);
+      setSummaryError(null);
 
-  const zoomFromCenter = useCallback(
-    (factor: number) => {
-      const vp = viewportRef.current;
-      if (!vp) return;
-      const rect = vp.getBoundingClientRect();
-      zoomAtClientPoint(
-        transformRef.current.scale * factor,
-        rect.left + rect.width / 2,
-        rect.top + rect.height / 2,
-        true
-      );
-    },
-    [zoomAtClientPoint]
-  );
-
-  const fitTreeToView = useCallback(
-    (smooth = true) => {
-      const vp = viewportRef.current;
-      const content = treeContentRef.current;
-      if (!vp || !content) return;
-      const vw = vp.clientWidth;
-      const vh = vp.clientHeight;
-      const cw = content.offsetWidth;
-      const ch = content.offsetHeight;
-      if (!vw || !vh || !cw || !ch) return;
-
-      const padding = 48;
-      const fitScaleX = (vw - padding * 2) / cw;
-      const fitScaleY = (vh - padding * 2) / ch;
-      const scale = Math.min(1, Math.max(MIN_ZOOM, Math.min(fitScaleX, fitScaleY)));
-      const x = (vw - cw * scale) / 2;
-      const y = (vh - ch * scale) / 2;
-      applyTransform({ x, y, scale }, smooth);
-      setHasFitted(true);
-    },
-    [applyTransform]
-  );
-
-  const defaultTarget = currentUser?.id ? String(currentUser.id) : currentUser?.wallet || '1';
-  const activeTarget = viewedTarget || defaultTarget;
-
-  // Keep in sync when user switches wallet or previews a member from the global header
-  useEffect(() => {
-    setViewedTarget(null);
-  }, [currentUser?.id, currentUser?.wallet]);
-
-  const loadTeamData = useCallback(async (targetOverride?: string) => {
-    const target = (targetOverride ?? activeTarget).trim();
-    if (!target) {
-      setTeamData(null);
-      setSelectedMember(null);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`/api/team/picture/${encodeURIComponent(target)}`);
-      const data = await res.json();
-      if (res.ok && data?.success) {
-        setTeamData(data);
-        setSelectedMember(null);
-      } else {
-        setError(data?.error || `Member "${target}" not found.`);
+      if (forceFresh) {
+        childCacheRef.current.clear();
       }
-    } catch {
-      setError('Unable to reach server.');
-    } finally {
-      setLoading(false);
-    }
-  }, [activeTarget]);
+
+      try {
+        const res = await fetch(`/api/team/picture/${encodeURIComponent(target)}?summary=1`);
+        const json = await res.json();
+        if (seq !== summarySeqRef.current) return;
+
+        if (!res.ok || !json?.success) {
+          setSummaryError(json?.error || 'Member not found.');
+          setSummaryLoading(false);
+          return;
+        }
+
+        const nextSummary: TeamSummaryData = {
+          rootUser: json.rootUser,
+          metrics: json.metrics,
+        };
+        setSummaryData(nextSummary);
+        setSummaryLoading(false);
+
+        setSelectedL1(null);
+        setSelectedL2(null);
+        setL2State(EMPTY_CHILD_PAGE);
+        setL3State(EMPTY_CHILD_PAGE);
+        setSelectedMember({
+          id: nextSummary.rootUser.id,
+          wallet: nextSummary.rootUser.wallet,
+          line: 'Root',
+          activeLevels: nextSummary.rootUser.activeLevels || [],
+          joinTime: nextSummary.rootUser.joinTime || '',
+          directSubCount: nextSummary.metrics.directCount,
+        });
+
+        // Kick off lazy load of ONLY the first 30 L1 members
+        if (nextSummary.rootUser.id != null) {
+          fetchChildrenPage(nextSummary.rootUser.id, 'l1', 0, false, forceFresh);
+        }
+      } catch (err: any) {
+        if (seq !== summarySeqRef.current) return;
+        setSummaryError(err?.message || 'Unable to load community summary.');
+        setSummaryLoading(false);
+      }
+    },
+    [activeRootTarget, fetchChildrenPage]
+  );
 
   useEffect(() => {
-    setHasFitted(false);
-    loadTeamData();
-  }, [loadTeamData]);
+    loadRootSummary();
+  }, [loadRootSummary]);
+
+  // Fetch one server-side paginated slice whenever Members tab is active
+  const fetchMembersPage = useCallback(async () => {
+    if (viewMode !== 'members') return;
+    const seq = ++membersSeqRef.current;
+    setMembersState((prev) => ({ ...prev, loading: true, error: null }));
+
+    try {
+      const offset = membersPage * MEMBERS_PAGE_SIZE;
+      const params = new URLSearchParams({
+        line: lineFilter,
+        q: debouncedQuery,
+        offset: String(offset),
+        limit: String(MEMBERS_PAGE_SIZE),
+      });
+      const res = await fetch(
+        `/api/team/members/${encodeURIComponent(activeRootTarget)}?${params.toString()}`
+      );
+      const json = await res.json();
+      if (seq !== membersSeqRef.current) return;
+
+      if (!res.ok || !json?.success) {
+        setMembersState({
+          rows: [],
+          totalFiltered: 0,
+          loading: false,
+          error: json?.error || 'Could not load members.',
+        });
+        return;
+      }
+
+      if (json.rootUser && json.metrics) {
+        setSummaryData({ rootUser: json.rootUser, metrics: json.metrics });
+      }
+
+      setMembersState({
+        rows: Array.isArray(json.rows) ? json.rows : [],
+        totalFiltered: Number(json.totalFiltered) || 0,
+        loading: false,
+        error: null,
+      });
+    } catch (err: any) {
+      if (seq !== membersSeqRef.current) return;
+      setMembersState({
+        rows: [],
+        totalFiltered: 0,
+        loading: false,
+        error: err?.message || 'Unable to load members.',
+      });
+    }
+  }, [viewMode, activeRootTarget, lineFilter, debouncedQuery, membersPage]);
+
+  useEffect(() => {
+    fetchMembersPage();
+  }, [fetchMembersPage]);
+
+  const handleSelectL1 = useCallback(
+    (node: TeamNode) => {
+      setSelectedL1(node);
+      setSelectedL2(null);
+      setL3State(EMPTY_CHILD_PAGE);
+      setSelectedMember({
+        id: node.id,
+        wallet: node.wallet,
+        line: 'Direct / 50%',
+        activeLevels: node.activeLevels || [],
+        joinTime: node.joinTime || '',
+        directSubCount: node.directSubCount,
+      });
+      fetchChildrenPage(node.id, 'l2', 0, false);
+    },
+    [fetchChildrenPage]
+  );
+
+  const handleSelectL2 = useCallback(
+    (node: TeamNode) => {
+      setSelectedL2(node);
+      setSelectedMember({
+        id: node.id,
+        wallet: node.wallet,
+        line: '2nd Line / 30%',
+        activeLevels: node.activeLevels || [],
+        joinTime: node.joinTime || '',
+        directSubCount: node.directSubCount,
+      });
+      fetchChildrenPage(node.id, 'l3', 0, false);
+    },
+    [fetchChildrenPage]
+  );
+
+  const handleSelectL3 = useCallback((node: TeamNode) => {
+    setSelectedMember({
+      id: node.id,
+      wallet: node.wallet,
+      line: '3rd Line / 5%',
+      activeLevels: node.activeLevels || [],
+      joinTime: node.joinTime || '',
+      directSubCount: node.directSubCount,
+    });
+  }, []);
 
   const handleViewCommunity = useCallback((idOrWallet: string | number) => {
-    const trimmed = String(idOrWallet).trim();
-    if (!trimmed) return;
-    setViewedTarget(trimmed);
-    setLineFilter('all');
+    setViewedTarget(String(idOrWallet));
+    setMembersPage(0);
     setSearchQuery('');
-    setSelectedMember(null);
-    setError(null);
+    setDebouncedQuery('');
+    setLineFilter('all');
   }, []);
 
   const handleResetToDefault = useCallback(() => {
     setViewedTarget(null);
-    setLineFilter('all');
+    setMembersPage(0);
     setSearchQuery('');
-    setSelectedMember(null);
-    setError(null);
+    setDebouncedQuery('');
+    setLineFilter('all');
   }, []);
 
-  useEffect(() => {
-    return () => {
-      if (smoothTimerRef.current !== null) {
-        window.clearTimeout(smoothTimerRef.current);
-      }
-    };
-  }, []);
+  const handleJumpSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = jumpInput.trim();
+    if (!cleaned) return;
+    handleViewCommunity(cleaned);
+    setJumpInput('');
+  };
 
-  // Non-passive wheel listener for smooth focal-point zoom & trackpad pinch
-  useEffect(() => {
-    if (viewMode !== 'tree') return;
-    const vp = viewportRef.current;
-    if (!vp) return;
-
-    const handleWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-
-      let deltaY = e.deltaY;
-      if (e.deltaMode === 1) deltaY *= 16;
-      else if (e.deltaMode === 2) deltaY *= vp.clientHeight;
-
-      const sensitivity = e.ctrlKey ? 0.01 : 0.002;
-      const clampedDelta = Math.max(-240, Math.min(240, deltaY));
-      const factor = Math.exp(-clampedDelta * sensitivity);
-      zoomAtClientPoint(transformRef.current.scale * factor, e.clientX, e.clientY, false);
-    };
-
-    vp.addEventListener('wheel', handleWheel, { passive: false });
-    return () => {
-      vp.removeEventListener('wheel', handleWheel);
-    };
-  }, [viewMode, zoomAtClientPoint]);
-
-  const handlePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-
-    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-
-    if (activePointersRef.current.size === 1) {
-      dragStartRef.current = {
-        pointerId: e.pointerId,
-        startX: e.clientX,
-        startY: e.clientY,
-        originX: transformRef.current.x,
-        originY: transformRef.current.y,
-        captured: false,
-        moved: false,
-      };
-    } else if (activePointersRef.current.size === 2) {
-      if (dragStartRef.current) dragStartRef.current.moved = true;
-      suppressClickRef.current = true;
-      setIsDragging(true);
-    }
-  }, []);
-
-  const handlePointerMove = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      const pointers = activePointersRef.current;
-      if (!pointers.has(e.pointerId)) return;
-
-      const prevPoint = pointers.get(e.pointerId)!;
-      const nextPoint = { x: e.clientX, y: e.clientY };
-
-      if (pointers.size === 2) {
-        const otherEntry = Array.from(pointers.entries()).find(([id]) => id !== e.pointerId);
-        if (!otherEntry) return;
-        const otherPoint = otherEntry[1];
-
-        const prevDist = Math.hypot(prevPoint.x - otherPoint.x, prevPoint.y - otherPoint.y);
-        const prevMidX = (prevPoint.x + otherPoint.x) / 2;
-        const prevMidY = (prevPoint.y + otherPoint.y) / 2;
-
-        const nextDist = Math.hypot(nextPoint.x - otherPoint.x, nextPoint.y - otherPoint.y);
-        const nextMidX = (nextPoint.x + otherPoint.x) / 2;
-        const nextMidY = (nextPoint.y + otherPoint.y) / 2;
-
-        pointers.set(e.pointerId, nextPoint);
-
-        const vp = viewportRef.current;
-        if (!vp || prevDist < 8 || nextDist < 8) return;
-
-        const rect = vp.getBoundingClientRect();
-        const current = transformRef.current;
-        const nextScale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, current.scale * (nextDist / prevDist)));
-        const effectiveRatio = nextScale / current.scale;
-
-        const localPrevMidX = prevMidX - rect.left;
-        const localPrevMidY = prevMidY - rect.top;
-        const localNextMidX = nextMidX - rect.left;
-        const localNextMidY = nextMidY - rect.top;
-
-        applyTransform(
-          {
-            x: localNextMidX - (localPrevMidX - current.x) * effectiveRatio,
-            y: localNextMidY - (localPrevMidY - current.y) * effectiveRatio,
-            scale: nextScale,
-          },
-          false
-        );
-        return;
-      }
-
-      pointers.set(e.pointerId, nextPoint);
-
-      const drag = dragStartRef.current;
-      if (!drag || drag.pointerId !== e.pointerId) return;
-
-      const dx = e.clientX - drag.startX;
-      const dy = e.clientY - drag.startY;
-      if (!drag.moved && Math.hypot(dx, dy) > 5) {
-        drag.moved = true;
-        suppressClickRef.current = true;
-        setIsDragging(true);
-        if (!drag.captured && viewportRef.current) {
-          try {
-            viewportRef.current.setPointerCapture(e.pointerId);
-            drag.captured = true;
-          } catch {
-            // Ignore capture errors
-          }
-        }
-      }
-
-      if (drag.moved) {
-        applyTransform(
-          {
-            x: drag.originX + dx,
-            y: drag.originY + dy,
-            scale: transformRef.current.scale,
-          },
-          false
-        );
-      }
-    },
-    [applyTransform]
-  );
-
-  const handlePointerEnd = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    const pointers = activePointersRef.current;
-    pointers.delete(e.pointerId);
-
-    const drag = dragStartRef.current;
-    if (drag && drag.captured && viewportRef.current) {
-      try {
-        viewportRef.current.releasePointerCapture(e.pointerId);
-      } catch {
-        // Ignore
-      }
-    }
-
-    if (pointers.size === 1) {
-      const [remainingId, remainingPt] = Array.from(pointers.entries())[0];
-      dragStartRef.current = {
-        pointerId: remainingId,
-        startX: remainingPt.x,
-        startY: remainingPt.y,
-        originX: transformRef.current.x,
-        originY: transformRef.current.y,
-        captured: false,
-        moved: true,
-      };
-      return;
-    }
-
-    if (pointers.size === 0) {
-      dragStartRef.current = null;
-      setIsDragging(false);
-      if (suppressClickRef.current) {
-        window.setTimeout(() => {
-          suppressClickRef.current = false;
-        }, 0);
-      }
-    }
-  }, []);
-
-  const handleCanvasDoubleClick = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>) => {
-      if ((e.target as HTMLElement).closest('button')) return;
-      const current = transformRef.current;
-      if (current.scale >= 2.2) {
-        fitTreeToView(true);
-      } else {
-        zoomAtClientPoint(current.scale * 1.65, e.clientX, e.clientY, true);
-      }
-    },
-    [fitTreeToView, zoomAtClientPoint]
-  );
-
-  const handleCanvasClickCapture = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    if (suppressClickRef.current) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
-  }, []);
-
-  const copyAddress = async (wallet: string) => {
+  const copyAddress = async (addr: string) => {
     try {
-      await navigator.clipboard.writeText(wallet);
-      setCopiedWallet(wallet);
-      setTimeout(() => setCopiedWallet(null), 1800);
+      await navigator.clipboard.writeText(addr);
+      setCopiedWallet(addr);
+      window.setTimeout(() => setCopiedWallet(null), 1600);
     } catch {
-      // Ignore clipboard errors
+      // ignore clipboard errors
     }
   };
 
-  // Real metrics (strictly from teamData when loaded so any user's community is exact)
-  const isViewingPropUser = Boolean(
-    !viewedTarget && teamData && currentUser && teamData.rootUser.id === currentUser.id
-  );
-  const totalCount = teamData
-    ? teamData.metrics.totalTeamCount
-    : viewedTarget
-    ? 0
-    : referrals.totalNetworkCount;
-  const directCount = teamData
-    ? teamData.metrics.directCount
-    : viewedTarget
-    ? 0
-    : referrals.l1Count;
-  const secondGenCount = teamData
-    ? teamData.metrics.secondGenCount
-    : viewedTarget
-    ? 0
-    : referrals.l2Count;
-  const thirdGenCount = teamData
-    ? teamData.metrics.thirdGenCount
-    : viewedTarget
-    ? 0
-    : referrals.l3Count;
-  const deeperCount = teamData?.metrics.deeperCount ?? 0;
+  const metrics: TeamMetrics = summaryData?.metrics ?? {
+    totalTeamCount: viewedTarget ? 0 : referrals.totalNetworkCount,
+    directCount: viewedTarget ? 0 : referrals.l1Count,
+    secondGenCount: viewedTarget ? 0 : referrals.l2Count,
+    thirdGenCount: viewedTarget ? 0 : referrals.l3Count,
+    deeperCount: 0,
+  };
 
   const rootUser =
-    teamData?.rootUser ??
+    summaryData?.rootUser ??
     (!viewedTarget && currentUser
       ? {
           id: currentUser.id || 0,
@@ -560,85 +652,16 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
         }
       : null);
 
-  const directPartners = teamData?.directPartners ?? [];
-  const thirdGenMembers = teamData?.thirdGenMembers ?? [];
-
-  const allRows = useMemo<MemberRow[]>(() => {
-    const seen = new Set<number>();
-    const rows: MemberRow[] = [];
-
-    const pushMember = (
-      m: { id?: number; wallet?: string; activeLevels?: number[]; joinTime?: string; sponsorId?: number | null },
-      line: 'L1' | 'L2' | 'L3',
-      share: string
-    ) => {
-      if (!m || typeof m.id !== 'number' || seen.has(m.id)) return;
-      seen.add(m.id);
-      rows.push({
-        id: m.id,
-        wallet: m.wallet || '',
-        line,
-        lineShare: share,
-        activeLevels: Array.isArray(m.activeLevels) ? m.activeLevels : [],
-        joinTime: m.joinTime || '',
-        sponsorId: m.sponsorId ?? null,
-      });
-    };
-
-    for (const d of directPartners) {
-      pushMember(d, 'L1', '50%');
-      if (Array.isArray(d.subDownlines)) {
-        for (const sub of d.subDownlines) {
-          pushMember(sub, 'L2', '30%');
-          if (Array.isArray(sub.subDownlines)) {
-            for (const l3 of sub.subDownlines) {
-              pushMember(l3, 'L3', '5%');
-            }
-          }
-        }
-      }
-    }
-
-    for (const l3 of thirdGenMembers) {
-      pushMember(l3, 'L3', '5%');
-    }
-
-    // Only merge prop referrals when viewing the active prop user (never pollute another user's view)
-    if (isViewingPropUser || (!teamData && !viewedTarget)) {
-      if (Array.isArray(referrals.tree?.l1)) {
-        for (const m of referrals.tree.l1) pushMember(m, 'L1', '50%');
-      }
-      if (Array.isArray(referrals.tree?.l2)) {
-        for (const m of referrals.tree.l2) pushMember(m, 'L2', '30%');
-      }
-      if (Array.isArray(referrals.tree?.l3)) {
-        for (const m of referrals.tree.l3) pushMember(m, 'L3', '5%');
-      }
-    }
-
-    return rows.sort((a, b) => a.id - b.id);
-  }, [referrals.tree, directPartners, thirdGenMembers, isViewingPropUser, teamData, viewedTarget]);
-
-  const filteredRows = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return allRows.filter((row) => {
-      if (lineFilter !== 'all' && row.line !== lineFilter) return false;
-      if (!q) return true;
-      return String(row.id).includes(q) || row.wallet.toLowerCase().includes(q);
-    });
-  }, [allRows, lineFilter, searchQuery]);
-
-  useLayoutEffect(() => {
-    if (viewMode !== 'tree' || !rootUser) return;
-    if (loading && !teamData) return;
-    fitTreeToView(false);
-  }, [viewMode, rootUser?.id, teamData, loading, fitTreeToView]);
-
-  const isInitialLoad = loading && !teamData;
+  const isInitialLoad = summaryLoading && !summaryData;
+  const totalPages = Math.max(1, Math.ceil(membersState.totalFiltered / MEMBERS_PAGE_SIZE));
+  const rangeStart = membersState.totalFiltered === 0 ? 0 : membersPage * MEMBERS_PAGE_SIZE + 1;
+  const rangeEnd = Math.min(
+    membersState.totalFiltered,
+    membersPage * MEMBERS_PAGE_SIZE + membersState.rows.length
+  );
 
   return (
     <div className="py-2 sm:py-3 w-full">
-      {/* SINGLE ARCHITECTURAL HAIRLINE CANVAS */}
       <section className="w-full rounded-2xl bg-[#0F131A] border border-[#1E2533] overflow-hidden">
         {/* Band 1: Unified Header */}
         <header className="px-5 sm:px-8 py-4 min-h-[76px] sm:h-[76px] border-b border-[#1E2533] flex items-center justify-between gap-4">
@@ -661,12 +684,15 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                 {rootUser ? `ID ${rootUser.id}` : '—'}
                 <span aria-hidden="true" className="mx-2 text-[#364152]">/</span>
                 <span>
-                  {totalCount} member{totalCount === 1 ? '' : 's'}
+                  {metrics.totalTeamCount.toLocaleString()} member
+                  {metrics.totalTeamCount === 1 ? '' : 's'}
                 </span>
-                {deeperCount > 0 && (
+                {(metrics.deeperCount ?? 0) > 0 && (
                   <>
                     <span aria-hidden="true" className="mx-2 text-[#364152]">/</span>
-                    <span className="text-[#E6C07B]">+{deeperCount} beyond L3</span>
+                    <span className="text-[#E6C07B]">
+                      +{(metrics.deeperCount ?? 0).toLocaleString()} beyond L3
+                    </span>
                   </>
                 )}
                 {viewedTarget && currentUser?.id && rootUser?.id !== currentUser.id && (
@@ -686,22 +712,38 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (viewMode === 'tree') {
+                  loadRootSummary(activeRootTarget, true);
+                } else {
+                  loadRootSummary(activeRootTarget, true);
+                  fetchMembersPage();
+                }
+              }}
+              aria-label="Refresh community"
+              className="w-8 h-8 rounded-lg bg-[#0B0E11] hover:bg-[#171D27] border border-[#1E2533] text-[#7D8590] hover:text-[#F5A623] inline-flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${summaryLoading ? 'animate-spin text-[#F5A623]' : ''}`} />
+            </button>
+
             <div className="inline-flex items-center gap-0.5 p-1 rounded-lg bg-[#0B0E11] border border-[#1E2533]">
               <button
                 type="button"
                 onClick={() => setViewMode('tree')}
-                className={`w-[84px] text-center py-1.5 rounded-md text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60 ${
+                className={`w-[80px] text-center py-1.5 rounded-md text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60 ${
                   viewMode === 'tree'
                     ? 'bg-[#171D28] text-white'
                     : 'text-[#7D8590] hover:text-white'
                 }`}
               >
-                Tree
+                Explorer
               </button>
               <button
                 type="button"
                 onClick={() => setViewMode('members')}
-                className={`w-[84px] text-center py-1.5 rounded-md text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60 ${
+                className={`w-[80px] text-center py-1.5 rounded-md text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60 ${
                   viewMode === 'members'
                     ? 'bg-[#171D28] text-white'
                     : 'text-[#7D8590] hover:text-white'
@@ -714,24 +756,23 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
         </header>
 
         <div className="relative">
-          {/* Overlaid Error Strip (prevents KPI strip or viewport shift) */}
-          {error && (
+          {summaryError && (
             <div
               role="alert"
               className="absolute top-0 inset-x-0 z-20 px-5 sm:px-8 py-2.5 bg-[#1F1417]/95 backdrop-blur-sm border-b border-[#3D2229] flex items-center justify-between gap-3 text-xs text-rose-300"
             >
-              <span className="truncate">{error}</span>
+              <span className="truncate">{summaryError}</span>
               <div className="flex items-center gap-3 shrink-0">
                 <button
                   type="button"
-                  onClick={() => loadTeamData()}
+                  onClick={() => loadRootSummary(activeRootTarget, true)}
                   className="text-white font-semibold hover:text-[#F5A623] transition-colors cursor-pointer"
                 >
                   Retry
                 </button>
                 <button
                   type="button"
-                  onClick={() => setError(null)}
+                  onClick={() => setSummaryError(null)}
                   aria-label="Dismiss error"
                   className="text-rose-300/70 hover:text-white transition-colors cursor-pointer"
                 >
@@ -741,332 +782,198 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
             </div>
           )}
 
-          {/* Band 2: Clean 4-Column Typographic KPI Strip (60-30-10 Obsidian & Gold) */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 divide-x divide-y lg:divide-y-0 divide-[#1E2533] border-b border-[#1E2533] bg-[#0D1117]/60">
-          <div className="px-5 sm:px-8 py-4 sm:py-5">
-            <div className="text-[11px] font-medium text-[#7D8590]">Total</div>
-            <div className="mt-1.5 text-2xl font-mono tabular-nums font-semibold text-white leading-none">
-              {isInitialLoad ? '—' : totalCount.toLocaleString()}
-            </div>
-          </div>
-
-          <div className="px-5 sm:px-8 py-4 sm:py-5">
-            <div className="text-[11px] font-medium text-[#7D8590]">Direct / 50%</div>
-            <div className="mt-1.5 text-2xl font-mono tabular-nums font-semibold text-[#F5A623] leading-none">
-              {isInitialLoad ? '—' : directCount.toLocaleString()}
-            </div>
-          </div>
-
-          <div className="px-5 sm:px-8 py-4 sm:py-5">
-            <div className="text-[11px] font-medium text-[#7D8590]">2nd Line / 30%</div>
-            <div className="mt-1.5 text-2xl font-mono tabular-nums font-semibold text-[#E6C07B] leading-none">
-              {isInitialLoad ? '—' : secondGenCount.toLocaleString()}
-            </div>
-          </div>
-
-          <div className="px-5 sm:px-8 py-4 sm:py-5">
-            <div className="text-[11px] font-medium text-[#7D8590]">3rd Line / 5%</div>
-            <div className="mt-1.5 text-2xl font-mono tabular-nums font-semibold text-[#C9D1D9] leading-none">
-              {isInitialLoad ? '—' : thirdGenCount.toLocaleString()}
-            </div>
-          </div>
-        </div>
-
-        {/* ══════════════════════════════════════════════════════════════════
-            VIEW 1: INTERACTIVE NETWORK TREE (Chart-Style Zoom & Pan)
-           ══════════════════════════════════════════════════════════════════ */}
-        {viewMode === 'tree' && (
-          <div className="w-full">
-            {/* Minimal Zoom Controls Toolbar (strict shared height) */}
-            <div className="h-[56px] px-5 sm:px-8 border-b border-[#1E2533] flex items-center justify-between gap-3 bg-[#0F131A]">
-              <span className="text-[11px] text-[#6E7681] truncate min-w-0">
-                <span className="hidden sm:inline">Scroll or pinch to zoom, drag to pan</span>
-                <span className="sm:hidden">Pinch to zoom, drag to pan</span>
-              </span>
-
-              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0B0E11] border border-[#1E2533] shrink-0">
-                <button
-                  type="button"
-                  onClick={() => zoomFromCenter(1 / 1.35)}
-                  disabled={viewportTransform.scale <= MIN_ZOOM + 0.001}
-                  aria-label="Zoom out"
-                  className="p-1.5 rounded-md text-[#7D8590] hover:text-white hover:bg-[#171D28] disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                >
-                  <ZoomOut className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => fitTreeToView(true)}
-                  aria-label="Fit tree to view"
-                  className="px-2 py-1 rounded-md text-[11px] font-mono tabular-nums text-[#8B949E] hover:text-white hover:bg-[#171D28] min-w-[46px] text-center transition-colors cursor-pointer"
-                >
-                  {Math.round(viewportTransform.scale * 100)}%
-                </button>
-                <button
-                  type="button"
-                  onClick={() => zoomFromCenter(1.35)}
-                  disabled={viewportTransform.scale >= MAX_ZOOM - 0.001}
-                  aria-label="Zoom in"
-                  className="p-1.5 rounded-md text-[#7D8590] hover:text-white hover:bg-[#171D28] disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                >
-                  <ZoomIn className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => fitTreeToView(true)}
-                  aria-label="Reset view"
-                  className="p-1.5 rounded-md text-[#7D8590] hover:text-[#F5A623] hover:bg-[#171D28] transition-colors cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
+          {/* Band 2: Clean 4-Column Typographic KPI Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 divide-x divide-y lg:divide-y-0 divide-[#1E2533] border-b border-[#1E2533] bg-[#0D1117]/60">
+            <div className="px-5 sm:px-8 py-4 sm:py-5">
+              <div className="text-[11px] font-medium text-[#7D8590]">Total</div>
+              <div className="mt-1.5 text-2xl font-mono tabular-nums font-semibold text-white leading-none">
+                {isInitialLoad ? '—' : metrics.totalTeamCount.toLocaleString()}
               </div>
             </div>
 
-            {/* Interactive Canvas (subtle architectural hairline grid — zero dots) */}
-            <div
-              ref={viewportRef}
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerEnd}
-              onPointerCancel={handlePointerEnd}
-              onPointerLeave={(e) => {
-                if (e.pointerType === 'mouse' && activePointersRef.current.has(e.pointerId)) {
-                  if (!dragStartRef.current?.captured) {
-                    handlePointerEnd(e);
-                  }
-                }
-              }}
-              onDoubleClick={handleCanvasDoubleClick}
-              onClickCapture={handleCanvasClickCapture}
-              className={`relative w-full bg-[#0B0E11] bg-[linear-gradient(to_right,#151B25_1px,transparent_1px),linear-gradient(to_bottom,#151B25_1px,transparent_1px)] bg-[size:48px_48px] overflow-hidden h-[460px] sm:h-[520px] select-none touch-none ${
-                isDragging ? 'cursor-grabbing' : 'cursor-grab'
-              }`}
-            >
-              {loading && !teamData ? (
-                <div className="w-full h-full flex items-center justify-center gap-2 text-xs font-mono text-[#7D8590]">
-                  <RefreshCw className="w-4 h-4 animate-spin text-[#F5A623]" />
-                  <span>Loading network</span>
-                </div>
-              ) : !rootUser ? (
-                <div className="w-full h-full flex items-center justify-center px-6 text-center text-sm text-[#7D8590]">
-                  Connect your wallet to view your tree.
-                </div>
-              ) : (
-                <div
-                  ref={treeContentRef}
-                  className={`absolute top-0 left-0 w-max flex flex-col items-center will-change-transform ${
-                    isSmoothZoom ? 'transition-transform duration-200 ease-out' : ''
-                  } ${hasFitted ? 'opacity-100' : 'opacity-0'}`}
-                  style={{
-                    transformOrigin: '0 0',
-                    transform: `translate3d(${viewportTransform.x}px, ${viewportTransform.y}px, 0) scale(${viewportTransform.scale})`,
-                  }}
+            <div className="px-5 sm:px-8 py-4 sm:py-5">
+              <div className="text-[11px] font-medium text-[#7D8590]">Direct / 50%</div>
+              <div className="mt-1.5 text-2xl font-mono tabular-nums font-semibold text-[#F5A623] leading-none">
+                {isInitialLoad ? '—' : metrics.directCount.toLocaleString()}
+              </div>
+            </div>
+
+            <div className="px-5 sm:px-8 py-4 sm:py-5">
+              <div className="text-[11px] font-medium text-[#7D8590]">2nd Line / 30%</div>
+              <div className="mt-1.5 text-2xl font-mono tabular-nums font-semibold text-[#E6C07B] leading-none">
+                {isInitialLoad ? '—' : metrics.secondGenCount.toLocaleString()}
+              </div>
+            </div>
+
+            <div className="px-5 sm:px-8 py-4 sm:py-5">
+              <div className="text-[11px] font-medium text-[#7D8590]">3rd Line / 5%</div>
+              <div className="mt-1.5 text-2xl font-mono tabular-nums font-semibold text-[#C9D1D9] leading-none">
+                {isInitialLoad ? '—' : metrics.thirdGenCount.toLocaleString()}
+              </div>
+            </div>
+          </div>
+
+          {/* ══════════════════════════════════════════════════════════════════
+              VIEW 1: PROGRESSIVE 3-COLUMN BRANCH EXPLORER (ZERO HANG AT ANY SCALE)
+             ══════════════════════════════════════════════════════════════════ */}
+          {viewMode === 'tree' && (
+            <div className="w-full">
+              {/* Path Breadcrumb & Jump-to-ID Toolbar */}
+              <div className="h-[56px] px-5 sm:px-8 border-b border-[#1E2533] flex items-center justify-between gap-3 bg-[#0F131A]">
+                <nav
+                  aria-label="Selected branch path"
+                  className="flex items-center gap-1.5 text-xs font-mono min-w-0 overflow-x-auto whitespace-nowrap"
                 >
-                  {/* Root Node */}
                   <button
                     type="button"
-                    onClick={() =>
-                      setSelectedMember({
-                        id: rootUser.id,
-                        wallet: rootUser.wallet,
-                        line: 'Root',
-                        activeLevels: rootUser.activeLevels || [],
-                        joinTime: rootUser.joinTime || '',
-                      })
-                    }
-                    className={`px-5 py-3.5 rounded-xl bg-[#15181E] border transition-colors text-left min-w-[196px] cursor-pointer ${
-                      selectedMember?.id === rootUser.id
-                        ? 'border-[#F5A623]'
-                        : 'border-[#F5A623]/45 hover:border-[#F5A623]'
+                    onClick={() => {
+                      setSelectedL1(null);
+                      setSelectedL2(null);
+                      setL2State(EMPTY_CHILD_PAGE);
+                      setL3State(EMPTY_CHILD_PAGE);
+                      if (rootUser) {
+                        setSelectedMember({
+                          id: rootUser.id,
+                          wallet: rootUser.wallet,
+                          line: 'Root',
+                          activeLevels: rootUser.activeLevels || [],
+                          joinTime: rootUser.joinTime || '',
+                          directSubCount: metrics.directCount,
+                        });
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-md transition-colors cursor-pointer ${
+                      !selectedL1
+                        ? 'bg-[#171D28] text-[#F5A623] font-bold'
+                        : 'text-[#8B949E] hover:text-white'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-4">
-                      <span className="font-mono text-sm font-bold text-white tabular-nums">
-                        ID {rootUser.id}
-                      </span>
-                      <span className="text-[11px] font-medium text-[#F5A623]">Root</span>
-                    </div>
-                    <div className="mt-1 text-xs font-mono text-[#7D8590]">
-                      {rootUser.wallet ? formatAddress(rootUser.wallet) : 'Protected'}
-                    </div>
-                    <div className="mt-3 pt-2.5 border-t border-[#232A38] flex items-center justify-between gap-3">
-                      <TierBars activeLevels={rootUser.activeLevels || []} showCount />
-                    </div>
+                    <GitBranch className="w-3 h-3" />
+                    <span>ID {rootUser?.id ?? '—'}</span>
                   </button>
 
-                  {/* Direct Branches */}
-                  {directPartners.length > 0 ? (
+                  {selectedL1 && (
                     <>
-                      <div aria-hidden="true" className="w-px h-8 bg-[#283142]" />
-
-                      <div className="flex items-start justify-center gap-7 relative">
-                        {directPartners.length > 1 && (
-                          <div
-                            aria-hidden="true"
-                            className="absolute top-0 left-[94px] right-[94px] h-px bg-[#283142]"
-                          />
-                        )}
-
-                        {directPartners.map((partner) => {
-                          const subs = Array.isArray(partner.subDownlines) ? partner.subDownlines : [];
-                          return (
-                            <div key={partner.id} className="flex flex-col items-center relative">
-                              {directPartners.length > 1 && (
-                                <div aria-hidden="true" className="w-px h-6 bg-[#283142]" />
-                              )}
-
-                              {/* L1 Node */}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setSelectedMember({
-                                    id: partner.id,
-                                    wallet: partner.wallet,
-                                    line: 'Direct / 50%',
-                                    activeLevels: partner.activeLevels || [],
-                                    joinTime: partner.joinTime || '',
-                                  })
-                                }
-                                className={`px-4 py-3 rounded-xl bg-[#12161F] border transition-colors text-left min-w-[180px] cursor-pointer ${
-                                  selectedMember?.id === partner.id
-                                    ? 'border-[#F5A623]'
-                                    : 'border-[#252E3F] hover:border-[#F5A623]/60'
-                                }`}
-                              >
-                                <div className="flex items-center justify-between gap-3">
-                                  <span className="font-mono text-sm font-semibold text-white tabular-nums">
-                                    ID {partner.id}
-                                  </span>
-                                  <span className="text-[11px] font-medium text-[#E6C07B]">L1</span>
-                                </div>
-                                <div className="mt-1 text-[11px] font-mono text-[#7D8590]">
-                                  {formatAddress(partner.wallet)}
-                                </div>
-                                <div className="mt-2.5 pt-2 border-t border-[#1E2533]">
-                                  <TierBars activeLevels={partner.activeLevels || []} showCount />
-                                </div>
-                              </button>
-
-                              {/* L2 Sub-downlines */}
-                              {subs.length > 0 && (
-                                <>
-                                  <div aria-hidden="true" className="w-px h-7 bg-[#283142]" />
-                                  <div className="flex items-start justify-center gap-4 relative">
-                                    {subs.length > 1 && (
-                                      <div
-                                        aria-hidden="true"
-                                        className="absolute top-0 left-[80px] right-[80px] h-px bg-[#283142]"
-                                      />
-                                    )}
-                                    {subs.map((sub) => (
-                                      <div key={sub.id} className="flex flex-col items-center">
-                                        {subs.length > 1 && (
-                                          <div aria-hidden="true" className="w-px h-5 bg-[#283142]" />
-                                        )}
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            setSelectedMember({
-                                              id: sub.id,
-                                              wallet: sub.wallet,
-                                              line: '2nd Line / 30%',
-                                              activeLevels: sub.activeLevels || [],
-                                              joinTime: sub.joinTime || '',
-                                            })
-                                          }
-                                          className={`px-4 py-2.5 rounded-xl bg-[#0F131A] border transition-colors text-left min-w-[160px] cursor-pointer ${
-                                            selectedMember?.id === sub.id
-                                              ? 'border-[#F5A623]'
-                                              : 'border-[#1E2533] hover:border-[#F5A623]/45'
-                                          }`}
-                                        >
-                                          <div className="flex items-center justify-between gap-3">
-                                            <span className="font-mono text-xs font-semibold text-white tabular-nums">
-                                              ID {sub.id}
-                                            </span>
-                                            <span className="text-[11px] font-medium text-[#7D8590]">L2</span>
-                                          </div>
-                                          <div className="mt-1 text-[11px] font-mono text-[#6E7681]">
-                                            {formatAddress(sub.wallet)}
-                                          </div>
-                                          <div className="mt-2 pt-2 border-t border-[#1A202D]">
-                                            <TierBars activeLevels={sub.activeLevels || []} showCount />
-                                          </div>
-                                        </button>
-
-                                        {/* L3 Sub-downlines */}
-                                        {Array.isArray(sub.subDownlines) && sub.subDownlines.length > 0 && (
-                                          <>
-                                            <div aria-hidden="true" className="w-px h-6 bg-[#283142]" />
-                                            <div className="flex items-start justify-center gap-3 relative">
-                                              {sub.subDownlines.length > 1 && (
-                                                <div
-                                                  aria-hidden="true"
-                                                  className="absolute top-0 left-[72px] right-[72px] h-px bg-[#283142]"
-                                                />
-                                              )}
-                                              {sub.subDownlines.map((l3) => (
-                                                <div key={l3.id} className="flex flex-col items-center">
-                                                  {sub.subDownlines!.length > 1 && (
-                                                    <div aria-hidden="true" className="w-px h-4 bg-[#283142]" />
-                                                  )}
-                                                  <button
-                                                    type="button"
-                                                    onClick={() =>
-                                                      setSelectedMember({
-                                                        id: l3.id,
-                                                        wallet: l3.wallet,
-                                                        line: '3rd Line / 5%',
-                                                        activeLevels: l3.activeLevels || [],
-                                                        joinTime: l3.joinTime || '',
-                                                      })
-                                                    }
-                                                    className={`px-3.5 py-2 rounded-xl bg-[#0D1117] border transition-colors text-left min-w-[144px] cursor-pointer ${
-                                                      selectedMember?.id === l3.id
-                                                        ? 'border-[#F5A623]'
-                                                        : 'border-[#1A2130] hover:border-[#F5A623]/40'
-                                                    }`}
-                                                  >
-                                                    <div className="flex items-center justify-between gap-2">
-                                                      <span className="font-mono text-xs font-semibold text-white tabular-nums">
-                                                        ID {l3.id}
-                                                      </span>
-                                                      <span className="text-[10px] font-medium text-[#6E7681]">L3</span>
-                                                    </div>
-                                                    <div className="mt-1 text-[10px] font-mono text-[#6E7681]">
-                                                      {formatAddress(l3.wallet)}
-                                                    </div>
-                                                    <div className="mt-1.5 pt-1.5 border-t border-[#181E2B]">
-                                                      <TierBars activeLevels={l3.activeLevels || []} showCount />
-                                                    </div>
-                                                  </button>
-                                                </div>
-                                              ))}
-                                            </div>
-                                          </>
-                                        )}
-                                      </div>
-                                    ))}
-                                  </div>
-                                </>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
+                      <ChevronRight className="w-3.5 h-3.5 text-[#364152] shrink-0" />
+                      <button
+                        type="button"
+                        onClick={() => handleSelectL1(selectedL1)}
+                        className={`px-2 py-1 rounded-md transition-colors cursor-pointer ${
+                          selectedL1 && !selectedL2
+                            ? 'bg-[#171D28] text-[#F5A623] font-bold'
+                            : 'text-[#E6C07B] hover:text-white'
+                        }`}
+                      >
+                        ID {selectedL1.id}
+                      </button>
                     </>
-                  ) : (
-                    <p className="mt-8 text-xs text-[#6E7681]">No direct referrals yet.</p>
                   )}
-                </div>
-              )}
-              {/* Selected Member Hairline Inspector Bar (overlaid to prevent height shift) */}
-              {selectedMember && (
-                <div
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                  className="absolute bottom-0 inset-x-0 z-10 px-5 sm:px-8 py-3 border-t border-[#1E2533] bg-[#131822]/95 backdrop-blur-sm flex flex-wrap items-center justify-between gap-3 cursor-default"
+
+                  {selectedL2 && (
+                    <>
+                      <ChevronRight className="w-3.5 h-3.5 text-[#364152] shrink-0" />
+                      <button
+                        type="button"
+                        onClick={() => handleSelectL2(selectedL2)}
+                        className="px-2 py-1 rounded-md bg-[#171D28] text-white font-bold transition-colors cursor-pointer"
+                      >
+                        ID {selectedL2.id}
+                      </button>
+                    </>
+                  )}
+                </nav>
+
+                <form
+                  onSubmit={handleJumpSubmit}
+                  className="relative w-36 sm:w-52 shrink-0"
                 >
+                  <Search className="w-3.5 h-3.5 text-[#5C6678] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={jumpInput}
+                    onChange={(e) => setJumpInput(e.target.value)}
+                    placeholder="Jump to ID…"
+                    aria-label="Jump to member ID or wallet"
+                    className="w-full h-8 pl-8 pr-3 rounded-lg bg-[#0B0E11] border border-[#1E2533] text-xs font-mono text-white placeholder:text-[#4C5566] focus:outline-none focus:border-[#F5A623]/60"
+                  />
+                </form>
+              </div>
+
+              {/* 3 Synchronized Columns */}
+              <div className="grid grid-cols-1 md:grid-cols-3 md:h-[460px] lg:h-[500px] bg-[#0B0E11]">
+                <ExplorerColumn
+                  title="Direct"
+                  share="L1 · 50%"
+                  accentClass="text-[#F5A623]"
+                  totalCount={metrics.directCount}
+                  state={l1State}
+                  parentSelected={Boolean(rootUser)}
+                  emptyPrompt="Loading root…"
+                  emptyMessage="No direct referrals yet."
+                  selectedId={selectedL1?.id ?? null}
+                  onSelect={handleSelectL1}
+                  onLoadMore={() => {
+                    if (rootUser?.id != null && !l1State.loadingMore) {
+                      fetchChildrenPage(rootUser.id, 'l1', l1State.items.length, true);
+                    }
+                  }}
+                  onRetry={() => {
+                    if (rootUser?.id != null) {
+                      fetchChildrenPage(rootUser.id, 'l1', 0, false, true);
+                    }
+                  }}
+                />
+
+                <ExplorerColumn
+                  title="2nd Line"
+                  share="L2 · 30%"
+                  accentClass="text-[#E6C07B]"
+                  totalCount={selectedL1?.directSubCount ?? 0}
+                  state={l2State}
+                  parentSelected={Boolean(selectedL1)}
+                  emptyPrompt="Select a Direct member to expand their team."
+                  emptyMessage="No members under this branch yet."
+                  selectedId={selectedL2?.id ?? null}
+                  onSelect={handleSelectL2}
+                  onLoadMore={() => {
+                    if (selectedL1 && !l2State.loadingMore) {
+                      fetchChildrenPage(selectedL1.id, 'l2', l2State.items.length, true);
+                    }
+                  }}
+                  onRetry={() => {
+                    if (selectedL1) {
+                      fetchChildrenPage(selectedL1.id, 'l2', 0, false, true);
+                    }
+                  }}
+                />
+
+                <ExplorerColumn
+                  title="3rd Line"
+                  share="L3 · 5%"
+                  accentClass="text-[#C9D1D9]"
+                  totalCount={selectedL2?.directSubCount ?? 0}
+                  state={l3State}
+                  parentSelected={Boolean(selectedL2)}
+                  emptyPrompt="Select a 2nd Line member to expand their team."
+                  emptyMessage="No members under this branch yet."
+                  selectedId={selectedMember?.id ?? null}
+                  onSelect={handleSelectL3}
+                  onLoadMore={() => {
+                    if (selectedL2 && !l3State.loadingMore) {
+                      fetchChildrenPage(selectedL2.id, 'l3', l3State.items.length, true);
+                    }
+                  }}
+                  onRetry={() => {
+                    if (selectedL2) {
+                      fetchChildrenPage(selectedL2.id, 'l3', 0, false, true);
+                    }
+                  }}
+                />
+              </div>
+
+              {/* Persistent Bottom Inspector Strip */}
+              {selectedMember && (
+                <div className="px-5 sm:px-8 py-3 border-t border-[#1E2533] bg-[#131822]/90 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs min-w-0">
                     <span className="font-mono font-bold text-white tabular-nums">
                       ID {selectedMember.id}
@@ -1121,7 +1028,7 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                         onClick={() => handleViewCommunity(selectedMember.id)}
                         className="px-3 py-1.5 rounded-lg bg-[#1C2331] hover:bg-[#263042] border border-[#2D3648] text-white font-semibold text-xs transition-colors cursor-pointer whitespace-nowrap"
                       >
-                        Community
+                        Set as Root
                       </button>
                     )}
                     {onPreviewMemberId && (
@@ -1134,190 +1041,252 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                         <ArrowUpRight className="w-3.5 h-3.5" />
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => setSelectedMember(null)}
-                      aria-label="Close inspector"
-                      className="p-1.5 rounded-lg text-[#7D8590] hover:text-white hover:bg-[#1C2331] transition-colors cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
                   </div>
                 </div>
               )}
             </div>
-          </div>
-        )}
+          )}
 
-        {/* ══════════════════════════════════════════════════════════════════
-            VIEW 2: HIGH-DENSITY MEMBERS TABLE
-           ══════════════════════════════════════════════════════════════════ */}
-        {viewMode === 'members' && (
-          <div className="w-full">
-            {/* Filter & Search Bar (strict shared height matching Tree toolbar) */}
-            <div className="h-[56px] px-5 sm:px-8 border-b border-[#1E2533] flex items-center justify-between gap-3 bg-[#0F131A]">
-              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0B0E11] border border-[#1E2533] shrink-0">
-                {(['all', 'L1', 'L2', 'L3'] as const).map((tab) => (
-                  <button
-                    key={tab}
-                    type="button"
-                    onClick={() => setLineFilter(tab)}
-                    className={`w-[44px] text-center py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                      lineFilter === tab
-                        ? 'bg-[#171D28] text-white'
-                        : 'text-[#7D8590] hover:text-white'
-                    }`}
-                  >
-                    {tab === 'all' ? 'All' : tab}
-                  </button>
-                ))}
-              </div>
-
-              <div className="relative flex-1 max-w-[160px] sm:flex-none sm:w-60 sm:max-w-none min-w-0">
-                <Search className="w-3.5 h-3.5 text-[#5C6678] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search ID or wallet"
-                  aria-label="Search members by ID or wallet"
-                  className="w-full h-8 pl-8 pr-3 rounded-lg bg-[#0B0E11] border border-[#1E2533] text-xs font-mono text-white placeholder:text-[#4C5566] focus:outline-none focus:border-[#F5A623]/60"
-                />
-              </div>
-            </div>
-
-            <div className="w-full h-[460px] sm:h-[520px] overflow-auto bg-[#0F131A]">
-              {isInitialLoad ? (
-                <div className="h-full divide-y divide-[#1E2533]">
-                  {[0, 1, 2, 3].map((i) => (
-                    <div key={i} className="h-12 px-5 sm:px-8 flex items-center justify-between">
-                      <div className="h-3 w-48 rounded bg-[#1A2130] animate-pulse" />
-                      <div className="h-3 w-20 rounded bg-[#1A2130] animate-pulse" />
-                    </div>
+          {/* ══════════════════════════════════════════════════════════════════
+              VIEW 2: SERVER-SIDE PAGINATED MEMBERS TABLE (MAX 50 ROWS IN DOM)
+             ══════════════════════════════════════════════════════════════════ */}
+          {viewMode === 'members' && (
+            <div className="w-full">
+              {/* Filter & Search Bar */}
+              <div className="h-[56px] px-5 sm:px-8 border-b border-[#1E2533] flex items-center justify-between gap-3 bg-[#0F131A]">
+                <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0B0E11] border border-[#1E2533] shrink-0 overflow-x-auto">
+                  {(
+                    [
+                      { id: 'all', label: 'All', count: metrics.totalTeamCount },
+                      { id: 'L1', label: 'L1', count: metrics.directCount },
+                      { id: 'L2', label: 'L2', count: metrics.secondGenCount },
+                      { id: 'L3', label: 'L3', count: metrics.thirdGenCount },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => {
+                        setLineFilter(tab.id);
+                        setMembersPage(0);
+                      }}
+                      className={`px-2.5 sm:px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+                        lineFilter === tab.id
+                          ? 'bg-[#171D28] text-white'
+                          : 'text-[#7D8590] hover:text-white'
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      <span className="hidden sm:inline font-mono text-[10px] tabular-nums text-[#6E7681]">
+                        {tab.count.toLocaleString()}
+                      </span>
+                    </button>
                   ))}
                 </div>
-              ) : filteredRows.length === 0 ? (
-                <div className="w-full h-full flex items-center justify-center px-6 text-center text-xs text-[#7D8590]">
-                  {allRows.length === 0 ? 'No community members yet.' : 'No members match your filter.'}
+
+                <div className="relative flex-1 max-w-[160px] sm:flex-none sm:w-60 sm:max-w-none min-w-0">
+                  <Search className="w-3.5 h-3.5 text-[#5C6678] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search ID or wallet"
+                    aria-label="Search members by ID or wallet"
+                    className="w-full h-8 pl-8 pr-3 rounded-lg bg-[#0B0E11] border border-[#1E2533] text-xs font-mono text-white placeholder:text-[#4C5566] focus:outline-none focus:border-[#F5A623]/60"
+                  />
                 </div>
-              ) : (
-                <table className="w-full min-w-[780px] table-fixed text-left border-collapse">
-                  <colgroup>
-                    <col className="w-[10%]" />
-                    <col className="w-[14%]" />
-                    <col className="w-[26%]" />
-                    <col className="w-[14%]" />
-                    <col className="w-[15%]" />
-                    <col className="w-[21%]" />
-                  </colgroup>
-                  <thead className="sticky top-0 z-10 bg-[#0D1117]">
-                    <tr className="border-b border-[#1E2533] text-[11px] font-medium text-[#7D8590]">
-                      <th className="py-3 px-5 sm:px-8">ID</th>
-                      <th className="py-3 px-4">Line</th>
-                      <th className="py-3 px-4">Wallet</th>
-                      <th className="py-3 px-4">Tiers</th>
-                      <th className="py-3 px-4 text-right">Joined</th>
-                      <th className="py-3 px-5 sm:px-8 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#1E2533] text-xs">
-                    {filteredRows.map((row) => (
-                      <tr
-                        key={row.id}
-                        className="h-12 hover:bg-[#131822] transition-colors"
-                      >
-                        <td className="py-3 px-5 sm:px-8 font-mono font-semibold text-white tabular-nums">
-                          <button
-                            type="button"
-                            onClick={() => handleViewCommunity(row.id)}
-                            title={`View ID ${row.id}'s total community`}
-                            className="hover:text-[#F5A623] transition-colors cursor-pointer"
-                          >
-                            {row.id}
-                          </button>
-                        </td>
-                        <td className="py-3 px-4 whitespace-nowrap">
-                          <span
-                            className={`font-medium ${
-                              row.line === 'L1'
-                                ? 'text-[#F5A623]'
-                                : row.line === 'L2'
-                                ? 'text-[#E6C07B]'
-                                : 'text-[#8B949E]'
-                            }`}
-                          >
-                            {row.line}
-                          </span>
-                          <span aria-hidden="true" className="mx-1.5 text-[#364152]">/</span>
-                          <span className="font-mono text-[#7D8590] tabular-nums">{row.lineShare}</span>
-                        </td>
-                        <td className="py-3 px-4 font-mono text-[#8B949E] whitespace-nowrap">
-                          <div className="inline-flex items-center gap-2">
-                            {row.wallet ? (
-                              <>
-                                <span>{formatAddress(row.wallet)}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => copyAddress(row.wallet)}
-                                  aria-label="Copy wallet"
-                                  className="text-[#5C6678] hover:text-white transition-colors cursor-pointer"
-                                >
-                                  {copiedWallet === row.wallet ? (
-                                    <Check className="w-3.5 h-3.5 text-[#F5A623]" />
-                                  ) : (
-                                    <Copy className="w-3.5 h-3.5" />
-                                  )}
-                                </button>
-                                <a
-                                  href={getExplorerUrl(row.wallet, 'address', config.network)}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  aria-label="View on Explorer"
-                                  className="text-[#5C6678] hover:text-[#F5A623] transition-colors"
-                                >
-                                  <ExternalLink className="w-3.5 h-3.5" />
-                                </a>
-                              </>
-                            ) : (
-                              <span className="text-[#6E7681]">Protected</span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 whitespace-nowrap">
-                          <TierBars activeLevels={row.activeLevels} showCount />
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono text-[#7D8590] tabular-nums whitespace-nowrap">
-                          {formatJoinDate(row.joinTime)}
-                        </td>
-                        <td className="py-3 px-5 sm:px-8 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-3">
+              </div>
+
+              <div className="w-full h-[460px] sm:h-[500px] overflow-auto bg-[#0F131A]">
+                {membersState.loading ? (
+                  <div className="h-full divide-y divide-[#1E2533]">
+                    {[0, 1, 2, 3, 4, 5].map((i) => (
+                      <div key={i} className="h-12 px-5 sm:px-8 flex items-center justify-between">
+                        <div className="h-3 w-48 rounded bg-[#1A2130] animate-pulse" />
+                        <div className="h-3 w-20 rounded bg-[#1A2130] animate-pulse" />
+                      </div>
+                    ))}
+                  </div>
+                ) : membersState.error ? (
+                  <div className="w-full h-full flex flex-col items-center justify-center gap-2 px-6 text-center text-xs text-rose-300">
+                    <span>{membersState.error}</span>
+                    <button
+                      type="button"
+                      onClick={fetchMembersPage}
+                      className="px-3 py-1.5 rounded-lg bg-[#171D28] text-white font-semibold hover:bg-[#1E2533] transition-colors cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                ) : membersState.rows.length === 0 ? (
+                  <div className="w-full h-full flex items-center justify-center px-6 text-center text-xs text-[#7D8590]">
+                    {metrics.totalTeamCount === 0
+                      ? 'No community members yet.'
+                      : 'No members match your filter.'}
+                  </div>
+                ) : (
+                  <table className="w-full min-w-[780px] table-fixed text-left border-collapse">
+                    <colgroup>
+                      <col className="w-[10%]" />
+                      <col className="w-[13%]" />
+                      <col className="w-[24%]" />
+                      <col className="w-[13%]" />
+                      <col className="w-[9%]" />
+                      <col className="w-[13%]" />
+                      <col className="w-[18%]" />
+                    </colgroup>
+                    <thead className="sticky top-0 z-10 bg-[#0D1117]">
+                      <tr className="border-b border-[#1E2533] text-[11px] font-medium text-[#7D8590]">
+                        <th className="py-3 px-5 sm:px-8">ID</th>
+                        <th className="py-3 px-4">Line</th>
+                        <th className="py-3 px-4">Wallet</th>
+                        <th className="py-3 px-4">Tiers</th>
+                        <th className="py-3 px-3 text-right">Direct</th>
+                        <th className="py-3 px-4 text-right">Joined</th>
+                        <th className="py-3 px-5 sm:px-8 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1E2533] text-xs">
+                      {membersState.rows.map((row) => (
+                        <tr key={row.id} className="h-12 hover:bg-[#131822] transition-colors">
+                          <td className="py-3 px-5 sm:px-8 font-mono font-semibold text-white tabular-nums">
                             <button
                               type="button"
-                              onClick={() => handleViewCommunity(row.id)}
-                              className="text-xs font-medium text-[#C9D1D9] hover:text-white transition-colors cursor-pointer"
+                              onClick={() => {
+                                handleViewCommunity(row.id);
+                                setViewMode('tree');
+                              }}
+                              title={`Explore ID ${row.id}'s team`}
+                              className="hover:text-[#F5A623] transition-colors cursor-pointer"
                             >
-                              Team
+                              {row.id}
                             </button>
-                            {onPreviewMemberId && (
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <span
+                              className={`font-medium ${
+                                row.line === 'L1'
+                                  ? 'text-[#F5A623]'
+                                  : row.line === 'L2'
+                                  ? 'text-[#E6C07B]'
+                                  : 'text-[#8B949E]'
+                              }`}
+                            >
+                              {row.line}
+                            </span>
+                            <span aria-hidden="true" className="mx-1.5 text-[#364152]">/</span>
+                            <span className="font-mono text-[#7D8590] tabular-nums">
+                              {row.lineShare}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 font-mono text-[#8B949E] whitespace-nowrap">
+                            <div className="inline-flex items-center gap-2">
+                              {row.wallet ? (
+                                <>
+                                  <span>{formatAddress(row.wallet)}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => copyAddress(row.wallet)}
+                                    aria-label="Copy wallet"
+                                    className="text-[#5C6678] hover:text-white transition-colors cursor-pointer"
+                                  >
+                                    {copiedWallet === row.wallet ? (
+                                      <Check className="w-3.5 h-3.5 text-[#F5A623]" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                  <a
+                                    href={getExplorerUrl(row.wallet, 'address', config.network)}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    aria-label="View on Explorer"
+                                    className="text-[#5C6678] hover:text-[#F5A623] transition-colors"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" />
+                                  </a>
+                                </>
+                              ) : (
+                                <span className="text-[#6E7681]">Protected</span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <TierBars activeLevels={row.activeLevels} showCount />
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono tabular-nums text-[#C9D1D9] whitespace-nowrap">
+                            {(row.directSubCount ?? 0).toLocaleString()}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono text-[#7D8590] tabular-nums whitespace-nowrap">
+                            {formatJoinDate(row.joinTime)}
+                          </td>
+                          <td className="py-3 px-5 sm:px-8 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-3">
                               <button
                                 type="button"
-                                onClick={() => onPreviewMemberId(row.id)}
-                                className="inline-flex items-center gap-1 text-xs font-medium text-[#F5A623] hover:text-amber-300 transition-colors cursor-pointer"
+                                onClick={() => {
+                                  handleViewCommunity(row.id);
+                                  setViewMode('tree');
+                                }}
+                                className="text-xs font-medium text-[#C9D1D9] hover:text-white transition-colors cursor-pointer"
                               >
-                                <span>Inspect</span>
-                                <ArrowUpRight className="w-3.5 h-3.5" />
+                                Team
                               </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
+                              {onPreviewMemberId && (
+                                <button
+                                  type="button"
+                                  onClick={() => onPreviewMemberId(row.id)}
+                                  className="inline-flex items-center gap-1 text-xs font-medium text-[#F5A623] hover:text-amber-300 transition-colors cursor-pointer"
+                                >
+                                  <span>Inspect</span>
+                                  <ArrowUpRight className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+
+              {/* Pagination Footer */}
+              <div className="px-5 sm:px-8 py-3 border-t border-[#1E2533] bg-[#0D1117]/80 flex items-center justify-between gap-3 text-xs">
+                <span className="font-mono tabular-nums text-[#7D8590]">
+                  {membersState.totalFiltered === 0
+                    ? '0 results'
+                    : `Showing ${rangeStart.toLocaleString()}–${rangeEnd.toLocaleString()} of ${membersState.totalFiltered.toLocaleString()}`}
+                </span>
+
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setMembersPage((p) => Math.max(0, p - 1))}
+                    disabled={membersPage <= 0 || membersState.loading}
+                    aria-label="Previous page"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#0B0E11] hover:bg-[#171D28] border border-[#1E2533] text-[#C9D1D9] hover:text-white disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer inline-flex items-center gap-1"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Prev</span>
+                  </button>
+                  <span className="px-2.5 font-mono tabular-nums text-[#8B949E]">
+                    {membersPage + 1} / {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setMembersPage((p) => Math.min(totalPages - 1, p + 1))}
+                    disabled={membersPage + 1 >= totalPages || membersState.loading}
+                    aria-label="Next page"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#0B0E11] hover:bg-[#171D28] border border-[#1E2533] text-[#C9D1D9] hover:text-white disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer inline-flex items-center gap-1"
+                  >
+                    <span className="hidden sm:inline">Next</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
-        )}
+          )}
         </div>
       </section>
     </div>

@@ -37,6 +37,8 @@ export function dedupedFetchJson<T = any>(
       const res = await fetch(url, { signal: controller.signal });
       const data = (await res.json().catch(() => null)) as T | null;
       return { ok: res.ok, status: res.status, data };
+    } catch {
+      return { ok: false, status: 0, data: null };
     } finally {
       clearTimeout(timer);
       if (options?.signal) {

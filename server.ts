@@ -55,6 +55,19 @@ const IS_DEV = process.env.NODE_ENV !== 'production';
 
 const db: AppDatabase = getDatabase();
 const verifier = new SolanaVerifier(RPC_URL, TOKEN_MINT, TREASURY_WALLET);
+const inFlightSignatures = new Set<string>();
+const ALLOWED_CONTRIBUTION_CATEGORIES = new Set<string>([
+  'Smart Contract Development',
+  'Frontend Development',
+  'Bug Reporting',
+  'Security Research',
+  'Documentation & Guides',
+  'Community Education',
+  'Ecosystem Adoption',
+  'Verified Technical Contributions',
+]);
+const ALLOWED_OHLCV_TIMEFRAMES = new Set<string>(['minute', 'hour', 'day', 'week']);
+const MAX_MARKET_CACHE_ENTRIES = 100;
 
 // Ensure Genesis user exists in DB with ID 1 and all 5 active tiers
 (async () => {
@@ -287,89 +300,313 @@ app.get('/api/matrix/tree/:idOrWallet', async (req: Request, res: Response) => {
   }
 });
 
-// API: Full Picture of Total Team (Structured 3-Wide Hierarchy matching Topology Blueprint)
-app.get('/api/team/picture/:idOrWallet', async (req: Request, res: Response) => {
+// Shared O(N) sponsor-tree index builder (prevents O(N^2) hangs with thousands of members)
+function buildSponsorIndex(allUsers: UserRecord[]) {
+  const byId = new Map<number, UserRecord>();
+  const byWallet = new Map<string, UserRecord>();
+  const childrenByParentId = new Map<number, UserRecord[]>();
+
+  for (const u of allUsers) {
+    if (u.id != null) byId.set(u.id, u);
+    byWallet.set(u.wallet, u);
+  }
+
+  for (const u of allUsers) {
+    let parentId: number | null = null;
+    if (u.sponsorId != null && byId.has(u.sponsorId) && u.sponsorId !== u.id) {
+      parentId = u.sponsorId;
+    } else if (u.upline1 && u.upline1 !== u.wallet) {
+      const parent = byWallet.get(u.upline1);
+      if (parent?.id != null) parentId = parent.id;
+    }
+    if (parentId != null) {
+      const list = childrenByParentId.get(parentId);
+      if (list) list.push(u);
+      else childrenByParentId.set(parentId, [u]);
+    }
+  }
+
+  for (const list of childrenByParentId.values()) {
+    list.sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+  }
+
+  return { byId, byWallet, childrenByParentId };
+}
+
+function formatTeamMemberNode(u: UserRecord) {
+  return {
+    id: u.id,
+    wallet: maskOwnerWallet(u.wallet),
+    sponsorId: u.sponsorId,
+    joinTime: u.joinTime,
+    activeLevels: u.activeLevels || [1],
+    maxActiveSlot: Math.max(...(u.activeLevels || [1])),
+  };
+}
+
+function computeTeamMetrics(rootUser: UserRecord, childrenByParentId: Map<number, UserRecord[]>) {
+  const visited = new Set<string>([rootUser.wallet]);
+  const direct: UserRecord[] = [];
+  const secondGen: UserRecord[] = [];
+  const thirdGen: UserRecord[] = [];
+
+  const l1Kids = rootUser.id != null ? childrenByParentId.get(rootUser.id) || [] : [];
+  for (const u of l1Kids) {
+    if (!visited.has(u.wallet)) {
+      visited.add(u.wallet);
+      direct.push(u);
+    }
+  }
+
+  for (const p of direct) {
+    const l2Kids = p.id != null ? childrenByParentId.get(p.id) || [] : [];
+    for (const u of l2Kids) {
+      if (!visited.has(u.wallet)) {
+        visited.add(u.wallet);
+        secondGen.push(u);
+      }
+    }
+  }
+
+  for (const l2 of secondGen) {
+    const l3Kids = l2.id != null ? childrenByParentId.get(l2.id) || [] : [];
+    for (const u of l3Kids) {
+      if (!visited.has(u.wallet)) {
+        visited.add(u.wallet);
+        thirdGen.push(u);
+      }
+    }
+  }
+
+  let deeperCount = 0;
+  let frontier = thirdGen;
+  while (frontier.length > 0) {
+    const next: UserRecord[] = [];
+    for (const m of frontier) {
+      const kids = m.id != null ? childrenByParentId.get(m.id) || [] : [];
+      for (const k of kids) {
+        if (!visited.has(k.wallet)) {
+          visited.add(k.wallet);
+          deeperCount += 1;
+          next.push(k);
+        }
+      }
+    }
+    frontier = next;
+  }
+
+  return { direct, secondGen, thirdGen, deeperCount };
+}
+
+function countSubtreeSize(
+  rootId: number | undefined,
+  childrenByParentId: Map<number, UserRecord[]>,
+  visitedIds: Set<number>
+): number {
+  if (rootId == null) return 0;
+  let total = 0;
+  const stack: number[] = [rootId];
+  visitedIds.add(rootId);
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    const kids = childrenByParentId.get(cur);
+    if (!kids) continue;
+    for (const k of kids) {
+      if (k.id != null && !visitedIds.has(k.id)) {
+        visitedIds.add(k.id);
+        total += 1;
+        stack.push(k.id);
+      }
+    }
+  }
+  return total;
+}
+
+// API: Paginated direct children for progressive drill-down tree (handles 100k+ members smoothly)
+app.get('/api/team/children/:idOrWallet', async (req: Request, res: Response) => {
   try {
     const idOrWallet = String(req.params.idOrWallet || '').trim();
+    const offset = Math.max(0, Number.parseInt(String(req.query.offset ?? '0'), 10) || 0);
+    const limit = Math.min(200, Math.max(1, Number.parseInt(String(req.query.limit ?? '30'), 10) || 30));
+
+    const parentUser = await db.getUserByWalletOrId(idOrWallet);
+    if (!parentUser) {
+      return res.status(404).json({ success: false, error: 'Member not found' });
+    }
+
+    const allUsers = await db.getAllUsers();
+    const { childrenByParentId } = buildSponsorIndex(allUsers);
+    const kids = parentUser.id != null ? childrenByParentId.get(parentUser.id) || [] : [];
+    const total = kids.length;
+    const slice = kids.slice(offset, offset + limit).map((child) => {
+      const directSubCount = child.id != null ? (childrenByParentId.get(child.id)?.length || 0) : 0;
+      const totalSubCount = directSubCount > 0 ? countSubtreeSize(child.id, childrenByParentId, new Set<number>()) : 0;
+      return {
+        ...formatTeamMemberNode(child),
+        directSubCount,
+        totalSubCount,
+      };
+    });
+
+    res.json({
+      success: true,
+      parentId: parentUser.id,
+      total,
+      offset,
+      limit,
+      hasMore: offset + slice.length < total,
+      children: slice,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// API: Server-side filtered, searched, paginated flat member table (max 200 rows per request)
+app.get('/api/team/members/:idOrWallet', async (req: Request, res: Response) => {
+  try {
+    const idOrWallet = String(req.params.idOrWallet || '').trim();
+    const lineParam = String(req.query.line ?? 'all');
+    const lineFilter = lineParam === 'L1' || lineParam === 'L2' || lineParam === 'L3' ? lineParam : 'all';
+    const query = String(req.query.q ?? '').trim().toLowerCase();
+    const offset = Math.max(0, Number.parseInt(String(req.query.offset ?? '0'), 10) || 0);
+    const limit = Math.min(200, Math.max(1, Number.parseInt(String(req.query.limit ?? '50'), 10) || 50));
+
     const rootUser = await db.getUserByWalletOrId(idOrWallet);
     if (!rootUser) {
       return res.status(404).json({ success: false, error: 'Member not found' });
     }
 
     const allUsers = await db.getAllUsers();
-    
-    const isDirectChild = (candidate: UserRecord, parent: UserRecord) =>
-      candidate.wallet !== parent.wallet &&
-      ((parent.id != null && candidate.sponsorId === parent.id) ||
-        candidate.upline1 === parent.wallet);
+    const { childrenByParentId } = buildSponsorIndex(allUsers);
+    const { direct, secondGen, thirdGen, deeperCount } = computeTeamMetrics(rootUser, childrenByParentId);
 
-    const visited = new Set<string>([rootUser.wallet]);
-    const pickDirectChildren = (parent: UserRecord): UserRecord[] => {
-      const children: UserRecord[] = [];
-      for (const u of allUsers) {
-        if (visited.has(u.wallet)) continue;
-        if (isDirectChild(u, parent)) {
-          visited.add(u.wallet);
-          children.push(u);
-        }
-      }
-      return children.sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+    const directCount = direct.length;
+    const secondGenCount = secondGen.length;
+    const thirdGenCount = thirdGen.length;
+    const totalTeamCount = directCount + secondGenCount + thirdGenCount;
+
+    type FlatRow = {
+      id: number;
+      wallet: string;
+      line: 'L1' | 'L2' | 'L3';
+      lineShare: string;
+      activeLevels: number[];
+      joinTime: string;
+      sponsorId: number | null;
+      directSubCount: number;
     };
 
-    const formatNode = (u: UserRecord) => ({
-      id: u.id,
-      wallet: maskOwnerWallet(u.wallet),
-      sponsorId: u.sponsorId,
-      joinTime: u.joinTime,
-      activeLevels: u.activeLevels || [1],
-      maxActiveSlot: Math.max(...(u.activeLevels || [1])),
-    });
-
-    // Gen 1: Direct partners
-    const directPartnerUsers = pickDirectChildren(rootUser);
-
-    // Gen 2: Direct downlines under each L1 partner
-    const l2UsersByPartner = new Map<string, UserRecord[]>();
-    const allL2Users: UserRecord[] = [];
-    for (const partner of directPartnerUsers) {
-      const l2 = pickDirectChildren(partner);
-      l2UsersByPartner.set(partner.wallet, l2);
-      allL2Users.push(...l2);
-    }
-
-    // Gen 3: Direct downlines under each L2 member
-    const l3UsersByL2 = new Map<string, UserRecord[]>();
-    const thirdGenMembers: UserRecord[] = [];
-    for (const l2 of allL2Users) {
-      const l3 = pickDirectChildren(l2);
-      l3UsersByL2.set(l2.wallet, l3);
-      thirdGenMembers.push(...l3);
-    }
-
-    // Beyond L3: BFS for full total downline count across all depths
-    let deeperCount = 0;
-    let frontier = [...thirdGenMembers];
-    while (frontier.length > 0) {
-      const nextFrontier: UserRecord[] = [];
-      for (const member of frontier) {
-        const kids = pickDirectChildren(member);
-        if (kids.length > 0) {
-          deeperCount += kids.length;
-          nextFrontier.push(...kids);
+    const candidates: FlatRow[] = [];
+    const appendGroup = (list: UserRecord[], line: 'L1' | 'L2' | 'L3', lineShare: string) => {
+      if (lineFilter !== 'all' && lineFilter !== line) return;
+      for (const u of list) {
+        if (u.id == null) continue;
+        const safeWallet = maskOwnerWallet(u.wallet);
+        if (query) {
+          const matchesId = String(u.id).includes(query);
+          const matchesWallet = safeWallet.toLowerCase().includes(query);
+          if (!matchesId && !matchesWallet) continue;
         }
+        candidates.push({
+          id: u.id,
+          wallet: safeWallet,
+          line,
+          lineShare,
+          activeLevels: Array.isArray(u.activeLevels) ? u.activeLevels : [1],
+          joinTime: u.joinTime || '',
+          sponsorId: u.sponsorId ?? null,
+          directSubCount: childrenByParentId.get(u.id)?.length || 0,
+        });
       }
-      frontier = nextFrontier;
+    };
+
+    appendGroup(direct, 'L1', '50%');
+    appendGroup(secondGen, 'L2', '30%');
+    appendGroup(thirdGen, 'L3', '5%');
+
+    candidates.sort((a, b) => a.id - b.id);
+    const totalFiltered = candidates.length;
+    const rows = candidates.slice(offset, offset + limit);
+
+    res.json({
+      success: true,
+      rootUser: {
+        ...formatTeamMemberNode(rootUser),
+        totalTeamCount,
+        allDepthTotalCount: totalTeamCount + deeperCount,
+        directPartnersCount: directCount,
+      },
+      metrics: {
+        totalTeamCount,
+        allDepthTotalCount: totalTeamCount + deeperCount,
+        deeperCount,
+        directCount,
+        secondGenCount,
+        thirdGenCount,
+      },
+      totalFiltered,
+      offset,
+      limit,
+      hasMore: offset + rows.length < totalFiltered,
+      rows,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// API: Full Picture of Total Team (O(N) indexed; supports ?summary=1 for lightweight fast load)
+app.get('/api/team/picture/:idOrWallet', async (req: Request, res: Response) => {
+  try {
+    const idOrWallet = String(req.params.idOrWallet || '').trim();
+    const summaryOnly = req.query.summary === '1' || req.query.summary === 'true';
+    const rootUser = await db.getUserByWalletOrId(idOrWallet);
+    if (!rootUser) {
+      return res.status(404).json({ success: false, error: 'Member not found' });
     }
 
-    const treePartners = directPartnerUsers.map((partner) => {
-      const l2Users = l2UsersByPartner.get(partner.wallet) || [];
+    const allUsers = await db.getAllUsers();
+    const { childrenByParentId } = buildSponsorIndex(allUsers);
+    const { direct, secondGen, thirdGen, deeperCount } = computeTeamMetrics(rootUser, childrenByParentId);
+
+    const directCount = direct.length;
+    const secondGenCount = secondGen.length;
+    const thirdGenCount = thirdGen.length;
+    const totalTeamCount = directCount + secondGenCount + thirdGenCount;
+    const allDepthTotalCount = totalTeamCount + deeperCount;
+
+    if (summaryOnly) {
+      return res.json({
+        success: true,
+        rootUser: {
+          ...formatTeamMemberNode(rootUser),
+          totalTeamCount,
+          allDepthTotalCount,
+          directPartnersCount: directCount,
+        },
+        directPartners: [],
+        thirdGenMembers: [],
+        metrics: {
+          totalTeamCount,
+          allDepthTotalCount,
+          deeperCount,
+          directCount,
+          secondGenCount,
+          thirdGenCount,
+        },
+      });
+    }
+
+    const treePartners = direct.map((partner) => {
+      const l2Users = partner.id != null ? childrenByParentId.get(partner.id) || [] : [];
       return {
-        ...formatNode(partner),
+        ...formatTeamMemberNode(partner),
         subDownlines: l2Users.map((sub) => {
-          const l3Users = l3UsersByL2.get(sub.wallet) || [];
+          const l3Users = sub.id != null ? childrenByParentId.get(sub.id) || [] : [];
           return {
-            ...formatNode(sub),
-            subDownlines: l3Users.map(formatNode),
+            ...formatTeamMemberNode(sub),
+            subDownlines: l3Users.map(formatTeamMemberNode),
             directSubCount: l3Users.length,
           };
         }),
@@ -377,22 +614,16 @@ app.get('/api/team/picture/:idOrWallet', async (req: Request, res: Response) => 
       };
     });
 
-    const directCount = directPartnerUsers.length;
-    const secondGenCount = allL2Users.length;
-    const thirdGenCount = thirdGenMembers.length;
-    const totalTeamCount = directCount + secondGenCount + thirdGenCount;
-    const allDepthTotalCount = totalTeamCount + deeperCount;
-
     res.json({
       success: true,
       rootUser: {
-        ...formatNode(rootUser),
+        ...formatTeamMemberNode(rootUser),
         totalTeamCount,
         allDepthTotalCount,
         directPartnersCount: directCount,
       },
       directPartners: treePartners,
-      thirdGenMembers: thirdGenMembers.map(formatNode),
+      thirdGenMembers: thirdGen.map(formatTeamMemberNode),
       metrics: {
         totalTeamCount,
         allDepthTotalCount,
@@ -407,11 +638,13 @@ app.get('/api/team/picture/:idOrWallet', async (req: Request, res: Response) => 
   }
 });
 
-// API: AIQX Matrix Slot Detail for specific Slot (Tree & Occupants)
+// API: AIQX Matrix Slot Detail for specific Slot (O(N) indexed, exact tier attribution, paginated trace ledger)
 app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
   try {
     const idOrWallet = (req.query.wallet || req.query.id) as string;
     const targetLevel = Number(req.query.level) || 1;
+    const traceOffset = Math.max(0, Number.parseInt(String(req.query.traceOffset ?? '0'), 10) || 0);
+    const traceLimit = Math.min(200, Math.max(1, Number.parseInt(String(req.query.traceLimit ?? '50'), 10) || 50));
 
     if (!idOrWallet) {
       return res.status(400).json({ success: false, error: 'wallet or id is required' });
@@ -447,9 +680,72 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
       db.getAllEarnings(),
       db.getAllSystemPoolRecords(),
     ]);
-    const userEarnings = allEarnings.filter((e) => e.wallet === user.wallet);
-    const levelEarnings = userEarnings.filter((e) => e.level === targetLevel);
-    const totalEarnedOnLevel = levelEarnings.reduce((acc, cur) => acc + (cur.amount || 0), 0);
+
+    // O(N) signature indexes — eliminates O(N^2) hangs with thousands of members
+    const earningsBySig = new Map<string, EarningsRecord[]>();
+    const poolBySig = new Map<string, typeof allSystemPool>();
+    const userEarnings: EarningsRecord[] = [];
+    const userTouchingSigs = new Set<string>();
+
+    for (const e of allEarnings) {
+      const sig = e.transactionSignature || '';
+      if (sig) {
+        const list = earningsBySig.get(sig);
+        if (list) list.push(e);
+        else earningsBySig.set(sig, [e]);
+      }
+      if (e.wallet === user.wallet) {
+        userEarnings.push(e);
+      }
+      if (sig && (e.wallet === user.wallet || e.sourceWallet === user.wallet) && e.category !== 'system_fixed') {
+        userTouchingSigs.add(sig);
+      }
+    }
+
+    for (const p of allSystemPool) {
+      const sig = p.transactionSignature || '';
+      if (!sig) continue;
+      const list = poolBySig.get(sig);
+      if (list) list.push(p);
+      else poolBySig.set(sig, [p]);
+    }
+
+    // Accurately map every earning record to its TRUE matrix tier (1–5)
+    // Crucial: Tier 1 joining L2 (30 AIQX) and L3 (5 AIQX) rewards belong to Tier 1, NOT Tiers 2 & 3!
+    const resolveEarningTier = (e: EarningsRecord): number | null => {
+      if (e.category === 'system_fixed' || e.category === 'slot_fee_treasury' || e.category === 'contribution_grant') {
+        return null;
+      }
+      const sig = e.transactionSignature || '';
+      if (sig && poolBySig.has(sig)) {
+        return 1;
+      }
+      const notes = e.notes || '';
+      const tierMatch = notes.match(/Tier\s+([1-5])/i);
+      if (tierMatch) {
+        return Number(tierMatch[1]);
+      }
+      if (
+        notes.includes('Direct Referral Commission') ||
+        notes.includes('Indirect Line Commission') ||
+        notes.includes('Third Line Commission')
+      ) {
+        return 1;
+      }
+      if (e.level >= 1 && e.level <= 5) {
+        return e.level;
+      }
+      return 1;
+    };
+
+    const resolveSigTier = (sig: string, sigEarnings: EarningsRecord[]): number | null => {
+      if (poolBySig.has(sig)) return 1;
+      for (const e of sigEarnings) {
+        const t = resolveEarningTier(e);
+        if (t != null) return t;
+      }
+      return null;
+    };
 
     const roleForCategory = (e: { category: string; notes?: string }): string => {
       switch (e.category) {
@@ -462,10 +758,10 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
         case 'crossover_split':
           return 'Pass-up';
         case 'upline_recycle':
-          return 'Upline';
+          return 'Upline Recycle';
         case 'downline_leader_reward': {
           const rankMatch = e.notes?.match(/Rank\s+(\d)/i);
-          return rankMatch ? `Rank ${rankMatch[1]}` : 'Leader';
+          return rankMatch ? `Leader Rank ${rankMatch[1]}` : 'Leader';
         }
         case 'slot_fee_treasury':
           return 'Treasury';
@@ -475,8 +771,8 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
     };
 
     const buildTraceLegsForSignature = (txSig: string, fallbackBase: number) => {
-      const sigEarnings = allEarnings.filter((e) => e.transactionSignature === txSig);
-      const sigPools = allSystemPool.filter((p) => p.transactionSignature === txSig);
+      const sigEarnings = earningsBySig.get(txSig) || [];
+      const sigPools = poolBySig.get(txSig) || [];
 
       const legs: Array<{
         recipientId: number | null;
@@ -488,8 +784,10 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
       }> = [];
 
       for (const e of sigEarnings) {
+        // Skip system_fixed here because poolBySig already accounts for the exact 15 AIQX Tier Pool leg!
+        if (e.category === 'system_fixed') continue;
         const recUser = walletToUser.get(e.wallet);
-        const isTreasury = e.category === 'slot_fee_treasury' || e.wallet === '2SSHcFVHfiCdxYUyBwBWzULaAjQbixujKZCSKwwT8n1o';
+        const isTreasury = e.category === 'slot_fee_treasury' || e.wallet === TREASURY_WALLET;
         legs.push({
           recipientId: isTreasury ? null : (recUser?.id ?? null),
           recipientWallet: isTreasury ? e.wallet : (isOwnerWallet(e.wallet) ? null : e.wallet),
@@ -506,7 +804,7 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
             recipientId: null,
             recipientWallet: null,
             recipientType: 'pool',
-            role: 'Tier Pool',
+            role: 'Tier Pool (15%)',
             amount: Number(p.fixedAmount),
             percentage: 0,
           });
@@ -542,23 +840,108 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
       return { legs, totalAmount: legsSum };
     };
 
-    // Build occupant list
-    const occupants: any[] = [];
-    const occupantIds = slotRecord.occupantIds || [];
+    // Index user's REAL member earnings (excluding system_fixed / slot_fee_treasury / grants) by true tier
+    const tierBuckets = new Map<
+      number,
+      {
+        totalEarned: number;
+        l1Earned: number;
+        l2Earned: number;
+        l3Earned: number;
+        crossoverEarned: number;
+        crossoverCount: number;
+        recycleEarned: number;
+        recyclePayoutCount: number;
+        leaderEarned: number;
+        leaderCount: number;
+        payoutCount: number;
+        earningBySourceId: Map<number, EarningsRecord>;
+      }
+    >();
 
-    // Find active downlines
-    const activeDownlines = allUsers.filter(
-      (u) => (u.sponsorId === user.id || u.matrixParentId === user.id) && (u.activeLevels?.includes(targetLevel))
+    for (let lvl = 1; lvl <= 5; lvl++) {
+      tierBuckets.set(lvl, {
+        totalEarned: 0,
+        l1Earned: 0,
+        l2Earned: 0,
+        l3Earned: 0,
+        crossoverEarned: 0,
+        crossoverCount: 0,
+        recycleEarned: 0,
+        recyclePayoutCount: 0,
+        leaderEarned: 0,
+        leaderCount: 0,
+        payoutCount: 0,
+        earningBySourceId: new Map(),
+      });
+    }
+
+    for (const e of userEarnings) {
+      const tier = resolveEarningTier(e);
+      if (tier == null) continue;
+      const b = tierBuckets.get(tier)!;
+      const amt = Number(e.amount) || 0;
+      b.totalEarned += amt;
+      b.payoutCount += 1;
+
+      if (e.category === 'l1_reward') b.l1Earned += amt;
+      else if (e.category === 'l2_reward') b.l2Earned += amt;
+      else if (e.category === 'l3_reward') b.l3Earned += amt;
+      else if (e.category === 'crossover_split') {
+        b.crossoverEarned += amt;
+        b.crossoverCount += 1;
+      } else if (e.category === 'upline_recycle') {
+        b.recycleEarned += amt;
+        b.recyclePayoutCount += 1;
+        if (e.notes?.includes('CROSSOVER')) b.crossoverCount += 1;
+      } else if (e.category === 'downline_leader_reward') {
+        b.leaderEarned += amt;
+        b.leaderCount += 1;
+      }
+
+      if (e.sourceUserId != null && !b.earningBySourceId.has(e.sourceUserId)) {
+        b.earningBySourceId.set(e.sourceUserId, e);
+      } else if (e.sourceWallet) {
+        const srcU = walletToUser.get(e.sourceWallet);
+        if (srcU?.id != null && !b.earningBySourceId.has(srcU.id)) {
+          b.earningBySourceId.set(srcU.id, e);
+        }
+      }
+    }
+
+    const bucket = tierBuckets.get(targetLevel)!;
+
+    // Permanent direct members linked to this sponsor on targetLevel (ordered chronologically by ID)
+    const directDownlines = allUsers
+      .filter(
+        (u) => u.sponsorId === user.id && u.id !== user.id && Boolean(u.activeLevels?.includes(targetLevel))
+      )
+      .sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+    const matrixDownlines = allUsers.filter(
+      (u) => u.matrixParentId === user.id && u.sponsorId !== user.id && u.id !== user.id && Boolean(u.activeLevels?.includes(targetLevel))
     );
 
-    const effectiveIds = occupantIds.length > 0 ? occupantIds : activeDownlines.map((d) => d.id || 0).filter(Boolean);
+    // Every level auto-recycles when its capacity is filled (L1=3, L2=4, L3=5, L4=6, L5=7).
+    // Once recycled, the active slot empties again to refill; the permanent member list stays intact.
+    const capacity = cfg.slots;
+    const totalDirectOnLevel = directDownlines.length;
+    const autoCycles = Math.floor(totalDirectOnLevel / capacity);
+    const storedCycles = Number(slotRecord.completedCycles || 0);
+    const completedCycles = Math.max(storedCycles, autoCycles);
+    const remainder = totalDirectOnLevel % capacity;
+    const isManualRecycleEmpty = storedCycles > autoCycles && (!slotRecord.occupantIds || slotRecord.occupantIds.length === 0);
+    const activeCycleUsers = isManualRecycleEmpty || remainder === 0
+      ? []
+      : directDownlines.slice(totalDirectOnLevel - remainder);
+    const effectiveIds = activeCycleUsers.map((d) => d.id || 0).filter(Boolean);
 
-    effectiveIds.slice(0, cfg.slots).forEach((occId, idx) => {
+    const occupants: any[] = [];
+    effectiveIds.slice(0, capacity).forEach((occId, idx) => {
       const occupantUser = userMap.get(occId);
       const isDirect = occupantUser?.sponsorId === user.id;
       const isSpilloverAbove = !isDirect && occupantUser?.matrixParentId === user.id;
       const isReinvestSpot = idx === cfg.slots - 1 && cfg.slots > 1;
-      const matchEarning = levelEarnings.find((e) => e.sourceUserId === occId || (occupantUser && e.sourceWallet === occupantUser.wallet));
+      const matchEarning = bucket.earningBySourceId.get(occId);
       const isCrossoverOcc = matchEarning?.category === 'crossover_split' || Boolean(matchEarning?.notes?.includes('CROSSOVER'));
 
       let placementType: 'direct' | 'spillover_above' | 'spillover_below' | 'reinvest' | 'crossover' = isCrossoverOcc
@@ -569,7 +952,7 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
         ? 'spillover_above'
         : 'spillover_below';
 
-      if (isReinvestSpot && !isCrossoverOcc) {
+      if (isReinvestSpot && !isCrossoverOcc && !isDirect && !isSpilloverAbove) {
         placementType = 'reinvest';
       }
 
@@ -583,7 +966,8 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
         sponsorId: occupantUser?.sponsorId || null,
         matrixParentId: occupantUser?.matrixParentId || null,
         placementType,
-        rewardEarned: matchEarning ? matchEarning.amount : 0,
+        isRenewalSpot: isReinvestSpot,
+        rewardEarned: matchEarning ? Number(matchEarning.amount) || 0 : 0,
         timestamp: matchEarning?.timestamp || occupantUser?.joinTime || '',
         txSignature: txSig,
         activeLevels: Array.isArray(occupantUser?.activeLevels) ? occupantUser.activeLevels : [],
@@ -592,68 +976,60 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
       });
     });
 
-    // Build complete trace events for every joining, pass-up, and recycle touching this member on targetLevel
-    const relevantSigs = new Set<string>();
-    for (const e of allEarnings) {
-      const touchesMember =
-        e.wallet === user.wallet ||
-        e.sourceWallet === user.wallet ||
-        occupants.some((o) => o.wallet === e.sourceWallet);
-      if (!touchesMember || !e.transactionSignature) continue;
-
-      const matchesLevel =
-        e.level === targetLevel ||
-        (targetLevel === 1 &&
-          (e.category === 'l2_reward' || e.category === 'l3_reward') &&
-          allEarnings.some(
-            (x) =>
-              x.transactionSignature === e.transactionSignature &&
-              x.level === 1 &&
-              x.category === 'l1_reward'
-          ));
-      if (matchesLevel) relevantSigs.add(e.transactionSignature);
+    // Include any occupant source signatures too
+    for (const occ of occupants) {
+      if (occ.txSignature) userTouchingSigs.add(occ.txSignature);
     }
 
-    const traceEvents = Array.from(relevantSigs)
-      .map((sig) => {
-        const sigEarnings = allEarnings.filter((e) => e.transactionSignature === sig);
-        const primary = sigEarnings[0];
-        if (!primary) return null;
+    // Build sorted list of signature metadata for targetLevel (FAST O(N) — only build full legs for the requested page!)
+    const matchingSigMeta: Array<{ sig: string; ts: number; primary: EarningsRecord; sigEarnings: EarningsRecord[] }> = [];
+    for (const sig of userTouchingSigs) {
+      const sigEarnings = earningsBySig.get(sig);
+      if (!sigEarnings || sigEarnings.length === 0) continue;
+      if (resolveSigTier(sig, sigEarnings) !== targetLevel) continue;
+      const primary = sigEarnings.find((e) => e.category !== 'system_fixed') || sigEarnings[0];
+      const ts = new Date(primary.timestamp || 0).getTime() || 0;
+      matchingSigMeta.push({ sig, ts, primary, sigEarnings });
+    }
+    matchingSigMeta.sort((a, b) => b.ts - a.ts);
 
-        const sourceUser = walletToUser.get(primary.sourceWallet);
-        const isRecycle = sigEarnings.some(
-          (e) =>
-            e.category === 'upline_recycle' ||
-            e.category === 'downline_leader_reward' ||
-            e.category === 'slot_fee_treasury'
-        );
-        const isCrossover = sigEarnings.some((e) => e.category === 'crossover_split');
-        const userReceived = sigEarnings
-          .filter((e) => e.wallet === user.wallet)
-          .reduce((s, e) => s + (Number(e.amount) || 0), 0);
-        const trace = buildTraceLegsForSignature(sig, cfg.totalPackageFee);
+    const totalTraceEvents = matchingSigMeta.length;
+    const traceEvents = matchingSigMeta.slice(traceOffset, traceOffset + traceLimit).map(({ sig, primary, sigEarnings }) => {
+      const sourceUser = walletToUser.get(primary.sourceWallet);
+      const isRecycle = sigEarnings.some(
+        (e) => e.category === 'upline_recycle' || e.category === 'downline_leader_reward'
+      );
+      const isCrossover = sigEarnings.some((e) => e.category === 'crossover_split');
+      const userReceived = sigEarnings
+        .filter((e) => e.wallet === user.wallet && e.category !== 'system_fixed' && e.category !== 'slot_fee_treasury')
+        .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      const userRoleRec = sigEarnings.find(
+        (e) => e.wallet === user.wallet && e.category !== 'system_fixed' && e.category !== 'slot_fee_treasury'
+      );
+      const trace = buildTraceLegsForSignature(sig, cfg.totalPackageFee);
 
-        return {
-          id: sig,
-          txSignature: sig,
-          eventType: isRecycle ? 'recycle' : isCrossover ? 'crossover' : 'join',
-          sourceUserId: primary.sourceUserId ?? sourceUser?.id ?? null,
-          sourceWallet: maskOwnerWallet(primary.sourceWallet),
-          sourceActiveLevels: Array.isArray(sourceUser?.activeLevels) ? sourceUser.activeLevels : [],
-          timestamp: primary.timestamp,
-          userReceived,
-          totalAmount: trace.totalAmount,
-          legs: trace.legs,
-        };
-      })
-      .filter((ev): ev is NonNullable<typeof ev> => Boolean(ev))
-      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+      return {
+        id: sig,
+        txSignature: sig,
+        eventType: isRecycle ? 'recycle' : isCrossover ? 'crossover' : 'join',
+        sourceUserId: primary.sourceUserId ?? sourceUser?.id ?? null,
+        sourceWallet: maskOwnerWallet(primary.sourceWallet),
+        sourceActiveLevels: Array.isArray(sourceUser?.activeLevels) ? sourceUser.activeLevels : [],
+        timestamp: primary.timestamp,
+        userReceived,
+        userRole: userRoleRec ? roleForCategory(userRoleRec) : null,
+        totalAmount: trace.totalAmount,
+        legs: trace.legs,
+      };
+    });
 
-    const filledCount = Math.min(occupants.length, cfg.slots);
-    const completedCycles = Number(slotRecord.completedCycles || 0);
-    const partnersCount = new Set(occupants.map((o) => o.userId)).size;
+    const filledCount = Math.min(occupants.length, capacity);
+    const directPartnersCount = totalDirectOnLevel;
+    const spilloverCount = matrixDownlines.length;
+    const partnersCount = directPartnersCount;
+    const overflowCount = 0;
 
-    // Resolve Upline 1 (Direct Inviter) & Upline 2 (2nd Line Inviter) from recorded sponsor links only
+    // Resolve Upline 1 & Upline 2
     let upline1: { id: number | null; wallet: string } | null = null;
     let upline2: { id: number | null; wallet: string } | null = null;
 
@@ -667,23 +1043,24 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
         }
       }
     } else if (user.upline1) {
-      const u1 = Array.from(userMap.values()).find((u) => u.wallet === user.upline1);
+      const u1 = walletToUser.get(user.upline1);
       upline1 = { id: u1?.id || null, wallet: maskOwnerWallet(user.upline1) };
       if (user.upline2) {
-        const u2 = Array.from(userMap.values()).find((u) => u.wallet === user.upline2);
+        const u2 = walletToUser.get(user.upline2);
         upline2 = { id: u2?.id || null, wallet: maskOwnerWallet(user.upline2) };
       }
     }
 
-    // Generate summary for all 5 tiers using recorded earnings & slot counts only
+    // Generate exact summary for all 5 tiers (auto-recycle every capacity fill)
     const allSlotsSummary = MATRIX_LEVELS_CONFIG.map((sc) => {
       const isLvlUnlocked = Boolean(user.activeLevels && user.activeLevels.includes(sc.level));
       const sRec = user.slotRecords?.[sc.level];
-      const lvlEarned = userEarnings
-        .filter((e) => e.level === sc.level)
-        .reduce((sum, e) => sum + (e.amount || 0), 0);
-      const lvlOccupants = sRec?.occupantIds || [];
-      const lvlCycles = Number(sRec?.completedCycles || 0);
+      const b = tierBuckets.get(sc.level)!;
+      const lvlDirectCount = allUsers.filter(
+        (u) => u.sponsorId === user.id && u.id !== user.id && Boolean(u.activeLevels?.includes(sc.level))
+      ).length;
+      const lvlAutoCycles = Math.floor(lvlDirectCount / sc.slots);
+      const lvlCycles = Math.max(Number(sRec?.completedCycles || 0), lvlAutoCycles);
 
       return {
         level: sc.level,
@@ -694,8 +1071,12 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
         capacity: sc.slots,
         isUnlocked: isLvlUnlocked,
         completedCycles: lvlCycles,
-        partnersCount: lvlOccupants.length,
-        totalEarned: lvlEarned,
+        partnersCount: lvlDirectCount,
+        totalEarned: b.totalEarned,
+        crossoverCount: b.crossoverCount,
+        crossoverEarned: b.crossoverEarned,
+        recycleEarned: b.recycleEarned,
+        leaderEarned: b.leaderEarned,
       };
     });
 
@@ -710,12 +1091,33 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
         capacity: cfg.slots,
         filledCount,
         partnersCount,
-        totalEarned: totalEarnedOnLevel,
+        directPartnersCount,
+        spilloverCount,
+        overflowCount,
+        totalEarned: bucket.totalEarned,
+        breakdown: {
+          l1Earned: bucket.l1Earned,
+          l2Earned: bucket.l2Earned,
+          l3Earned: bucket.l3Earned,
+          crossoverEarned: bucket.crossoverEarned,
+          crossoverCount: bucket.crossoverCount,
+          recycleEarned: bucket.recycleEarned,
+          recyclePayoutCount: bucket.recyclePayoutCount,
+          leaderEarned: bucket.leaderEarned,
+          leaderCount: bucket.leaderCount,
+          payoutCount: bucket.payoutCount,
+        },
         occupants,
         treasuryWallet: TREASURY_WALLET,
         slotActivationFee: cfg.slotActivationFee,
       },
       traceEvents,
+      tracePagination: {
+        offset: traceOffset,
+        limit: traceLimit,
+        total: totalTraceEvents,
+        hasMore: traceOffset + traceEvents.length < totalTraceEvents,
+      },
       uplines: {
         upline1,
         upline2,
@@ -774,10 +1176,18 @@ const handleVerifiedLevelActivation = async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: 'Tier must be between 2 and 5' });
     }
 
-    const isProcessed = await db.isSignatureProcessed(signature);
+    const cleanSig = signature.trim();
+    if (inFlightSignatures.has(cleanSig)) {
+      return res.status(409).json({ success: false, error: 'This transaction is currently being verified.' });
+    }
+
+    const isProcessed = await db.isSignatureProcessed(cleanSig);
     if (isProcessed) {
       return res.status(409).json({ success: false, error: 'This transaction signature has already been processed.' });
     }
+
+    inFlightSignatures.add(cleanSig);
+    try {
 
     const user = await db.getUser(wallet);
     if (!user) {
@@ -869,9 +1279,12 @@ const handleVerifiedLevelActivation = async (req: Request, res: Response) => {
     res.json({
       success: true,
       message: `Tier ${targetLevel} successfully activated on-chain!`,
-      user: updatedUser,
+      user: maskUserForPublicApi(updatedUser),
       distribution,
     });
+    } finally {
+      inFlightSignatures.delete(cleanSig);
+    }
   } catch (err: any) {
     console.error('[API /matrix/activate-level] Error:', err);
     res.status(500).json({ success: false, error: err.message });
@@ -937,10 +1350,18 @@ app.post('/api/matrix/recycle-slot', async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: 'Tier must be between 1 and 5' });
     }
 
-    const isProcessed = await db.isSignatureProcessed(signature);
+    const cleanSig = signature.trim();
+    if (inFlightSignatures.has(cleanSig)) {
+      return res.status(409).json({ success: false, error: 'This transaction is currently being verified.' });
+    }
+
+    const isProcessed = await db.isSignatureProcessed(cleanSig);
     if (isProcessed) {
       return res.status(409).json({ success: false, error: 'This transaction signature has already been processed.' });
     }
+
+    inFlightSignatures.add(cleanSig);
+    try {
 
     const user = await db.getUser(wallet);
     if (!user) {
@@ -1037,9 +1458,12 @@ app.post('/api/matrix/recycle-slot', async (req: Request, res: Response) => {
       success: true,
       message: `Tier ${targetLevel} slot successfully recycled on-chain! New cycle #${recycleResult.cycle} opened.`,
       distribution: recycleDist,
-      user: recycleResult.user,
+      user: maskUserForPublicApi(recycleResult.user),
       cycle: recycleResult.cycle,
     });
+    } finally {
+      inFlightSignatures.delete(cleanSig);
+    }
   } catch (err: any) {
     console.error('[API /matrix/recycle-slot] Error:', err);
     res.status(500).json({ success: false, error: err.message });
@@ -1104,12 +1528,21 @@ app.post('/api/contribute/submit', async (req: Request, res: Response) => {
       }
     }
 
+    const cleanTitle = String(title).trim();
+    const cleanDesc = String(description).trim();
+    if (!cleanTitle || !cleanDesc) {
+      return res.status(400).json({ success: false, error: 'Title and description cannot be empty.' });
+    }
+    if (typeof category !== 'string' || !ALLOWED_CONTRIBUTION_CATEGORIES.has(category)) {
+      return res.status(400).json({ success: false, error: 'Invalid contribution category.' });
+    }
+
     const contributor = await db.getUser(contributorWallet);
     const newContrib: ContributionRecord = {
       id: `contrib_${Date.now()}`,
-      title: String(title).slice(0, 100),
-      category,
-      description: String(description).slice(0, 1000),
+      title: cleanTitle.slice(0, 100),
+      category: category as ContributionRecord['category'],
+      description: cleanDesc.slice(0, 1000),
       proofUrl: safeProofUrl,
       requestedRewardAiqx: Math.min(Math.max(Number(requestedRewardAiqx) || 100, 50), 50000),
       contributorWallet,
@@ -1132,6 +1565,7 @@ const DEFAULT_POOL_ADDR = 'tgebkH9eawFvAuajburyZUYfDVRgfpfLEkEa6ze3rwu';
 let poolCache: { data: any; timestamp: number } | null = null;
 let solPriceCache: { price: number; timestamp: number } | null = null;
 let tokenSupplyCache: { supply: number; timestamp: number } | null = null;
+let tokenDetailsCache: { data: any; timestamp: number } | null = null;
 let liquidityCache = new Map<string, { data: any[]; timestamp: number }>();
 const ohlcvCache = new Map<string, { data: any; timestamp: number }>();
 let geckoCooldownUntil = 0;
@@ -1263,6 +1697,180 @@ async function fetchRealLiquidityHistory(poolAddress: string): Promise<Array<{ t
 
   return cached?.data ?? [];
 }
+
+// API: Real On-Chain Token Details (Solana RPC getAccountInfo + verified mint/holder metadata; no liquidity fields)
+app.get('/api/token/details', async (_req: Request, res: Response) => {
+  const now = Date.now();
+  const forceRefresh = _req.query.refresh === '1';
+  if (!forceRefresh && tokenDetailsCache && now - tokenDetailsCache.timestamp < 5 * 60 * 1000) {
+    return res.json(tokenDetailsCache.data);
+  }
+
+  try {
+    const rpcPromise = callRpcMethod('getAccountInfo', [TOKEN_MINT, { encoding: 'jsonParsed' }], 1).catch(
+      () => null
+    );
+    const rayPromise = fetchJsonWithTimeout(
+      `https://api-v3.raydium.io/mint/ids?mints=${encodeURIComponent(TOKEN_MINT)}`,
+      { headers: { Accept: 'application/json' } },
+      6000
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+
+    const gtPromise =
+      now >= geckoCooldownUntil
+        ? fetchJsonWithTimeout(
+            `https://api.geckoterminal.com/api/v2/networks/solana/tokens/${encodeURIComponent(TOKEN_MINT)}/info`,
+            { headers: { Accept: 'application/json' } },
+            6000
+          )
+            .then(async (r) => {
+              if (r.status === 429) {
+                geckoCooldownUntil = Date.now() + 90000;
+                return null;
+              }
+              return r.ok ? r.json() : null;
+            })
+            .catch(() => null)
+        : Promise.resolve(null);
+
+    const [rpcRes, rayJson, gtJson] = await Promise.all([rpcPromise, rayPromise, gtPromise]);
+
+    const accountVal = rpcRes?.result?.value || null;
+    const parsedInfo = accountVal?.data?.parsed?.info || null;
+    const rawProgram = typeof accountVal?.data?.program === 'string' ? accountVal.data.program : null;
+    const programOwner = typeof accountVal?.owner === 'string' ? accountVal.owner : null;
+    const accountSpace = Number.isFinite(Number(accountVal?.space)) ? Number(accountVal.space) : null;
+
+    const decimals = Number.isFinite(Number(parsedInfo?.decimals))
+      ? Number(parsedInfo.decimals)
+      : Number.isFinite(Number(rayJson?.data?.[0]?.decimals))
+      ? Number(rayJson.data[0].decimals)
+      : Number.isFinite(Number(gtJson?.data?.attributes?.decimals))
+      ? Number(gtJson.data.attributes.decimals)
+      : null;
+
+    const rawSupply =
+      typeof parsedInfo?.supply === 'string' && /^\d+$/.test(parsedInfo.supply)
+        ? parsedInfo.supply
+        : null;
+
+    const totalSupply =
+      rawSupply !== null && decimals !== null
+        ? Number(BigInt(rawSupply)) / 10 ** decimals
+        : tokenSupplyCache?.supply ?? null;
+
+    if (totalSupply !== null && Number.isFinite(totalSupply) && totalSupply > 0) {
+      tokenSupplyCache = { supply: totalSupply, timestamp: now };
+    }
+
+    const rayMint = Array.isArray(rayJson?.data) ? rayJson.data[0] : null;
+    const gtAttr = gtJson?.data?.attributes || null;
+
+    const tokenStandard =
+      rawProgram === 'spl-token-2022' || programOwner === 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
+        ? 'Token-2022'
+        : rawProgram === 'spl-token' || programOwner === 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
+        ? 'SPL Token'
+        : null;
+
+    const dist = gtAttr?.holders?.distribution_percentage || null;
+    const holderDistribution =
+      dist &&
+      Number.isFinite(parseFloat(dist.top_10)) &&
+      Number.isFinite(parseFloat(dist['11_20'])) &&
+      Number.isFinite(parseFloat(dist['21_40'])) &&
+      Number.isFinite(parseFloat(dist.rest))
+        ? {
+            top10: parseFloat(dist.top_10),
+            rank11To20: parseFloat(dist['11_20']),
+            rank21To40: parseFloat(dist['21_40']),
+            others: parseFloat(dist.rest),
+          }
+        : null;
+
+    const websites: string[] = Array.isArray(gtAttr?.websites)
+      ? gtAttr.websites.filter(
+          (w: unknown): w is string => typeof w === 'string' && /^https?:\/\//i.test(w)
+        )
+      : [];
+
+    const payload = {
+      success: true,
+      mint: TOKEN_MINT,
+      name: (typeof gtAttr?.name === 'string' && gtAttr.name.trim()) || (typeof rayMint?.name === 'string' && rayMint.name.trim()) || 'AIQX',
+      symbol: (typeof gtAttr?.symbol === 'string' && gtAttr.symbol.trim()) || (typeof rayMint?.symbol === 'string' && rayMint.symbol.trim()) || 'AIQX',
+      description:
+        typeof gtAttr?.description === 'string' && gtAttr.description.trim()
+          ? gtAttr.description.trim()
+          : tokenDetailsCache?.data?.description ?? null,
+      logoUrl:
+        (typeof rayMint?.logoURI === 'string' && rayMint.logoURI) ||
+        (typeof gtAttr?.image_url === 'string' && gtAttr.image_url) ||
+        tokenDetailsCache?.data?.logoUrl ||
+        null,
+      network: 'Solana Mainnet',
+      tokenStandard: tokenStandard || tokenDetailsCache?.data?.tokenStandard || 'SPL Token',
+      programId: programOwner || (typeof rayMint?.programId === 'string' ? rayMint.programId : null) || tokenDetailsCache?.data?.programId || null,
+      decimals: decimals ?? tokenDetailsCache?.data?.decimals ?? null,
+      totalSupply: totalSupply ?? tokenDetailsCache?.data?.totalSupply ?? null,
+      rawSupply: rawSupply ?? tokenDetailsCache?.data?.rawSupply ?? null,
+      isInitialized:
+        typeof parsedInfo?.isInitialized === 'boolean'
+          ? parsedInfo.isInitialized
+          : tokenDetailsCache?.data?.isInitialized ?? null,
+      accountSpace: accountSpace ?? tokenDetailsCache?.data?.accountSpace ?? null,
+      mintAuthority:
+        parsedInfo !== null
+          ? parsedInfo.mintAuthority ?? null
+          : gtAttr?.mint_authority === 'no'
+          ? null
+          : tokenDetailsCache?.data?.mintAuthority ?? undefined,
+      freezeAuthority:
+        parsedInfo !== null
+          ? parsedInfo.freezeAuthority ?? null
+          : gtAttr?.freeze_authority === 'no'
+          ? null
+          : tokenDetailsCache?.data?.freezeAuthority ?? undefined,
+      creatorAddress:
+        typeof gtAttr?.developer_address === 'string' && gtAttr.developer_address.trim()
+          ? gtAttr.developer_address.trim()
+          : tokenDetailsCache?.data?.creatorAddress ?? null,
+      holdersCount: Number.isFinite(Number(gtAttr?.holders?.count))
+        ? Number(gtAttr.holders.count)
+        : tokenDetailsCache?.data?.holdersCount ?? null,
+      holdersUpdatedAt:
+        typeof gtAttr?.holders?.last_updated === 'string'
+          ? gtAttr.holders.last_updated
+          : tokenDetailsCache?.data?.holdersUpdatedAt ?? null,
+      holderDistribution: holderDistribution ?? tokenDetailsCache?.data?.holderDistribution ?? null,
+      websites: websites.length > 0 ? websites : tokenDetailsCache?.data?.websites ?? [],
+      twitterHandle:
+        typeof gtAttr?.twitter_handle === 'string' && gtAttr.twitter_handle.trim()
+          ? gtAttr.twitter_handle.trim()
+          : tokenDetailsCache?.data?.twitterHandle ?? null,
+      telegramHandle:
+        typeof gtAttr?.telegram_handle === 'string' && gtAttr.telegram_handle.trim()
+          ? gtAttr.telegram_handle.trim()
+          : tokenDetailsCache?.data?.telegramHandle ?? null,
+      discordUrl:
+        typeof gtAttr?.discord_url === 'string' && /^https?:\/\//i.test(gtAttr.discord_url)
+          ? gtAttr.discord_url
+          : tokenDetailsCache?.data?.discordUrl ?? null,
+      updatedAt: now,
+    };
+
+    tokenDetailsCache = { data: payload, timestamp: now };
+    return res.json(payload);
+  } catch (err: any) {
+    console.warn('[API /token/details] Error:', err);
+    if (tokenDetailsCache) {
+      return res.json(tokenDetailsCache.data);
+    }
+    return res.status(500).json({ success: false, error: 'Unable to load on-chain token details.' });
+  }
+});
 
 // API: Real On-Chain Pool Data (Raydium v3 + Solana RPC + GeckoTerminal secondary)
 app.get('/api/market/pool', async (req: Request, res: Response) => {
@@ -1427,6 +2035,9 @@ app.get('/api/market/pool', async (req: Request, res: Response) => {
 // API: Real 30-day Raydium Liquidity History
 app.get('/api/market/liquidity-history', async (req: Request, res: Response) => {
   const poolAddress = ((req.query.pool as string) || DEFAULT_POOL_ADDR).trim();
+  if (!isValidSolanaAddress(poolAddress)) {
+    return res.status(400).json({ success: false, points: [], error: 'Invalid pool address.' });
+  }
   const points = await fetchRealLiquidityHistory(poolAddress);
   if (points.length > 0) {
     return res.json({
@@ -1445,12 +2056,16 @@ app.get('/api/market/liquidity-history', async (req: Request, res: Response) => 
 
 // API: Real OHLCV Chart Data (OKX Web3 DEX primary, GeckoTerminal secondary — NO synthetic fallback)
 app.get('/api/market/ohlcv', async (req: Request, res: Response) => {
-  const timeframe = (req.query.timeframe as string) || 'day';
-  const aggregate = (req.query.aggregate as string) || '1';
+  const rawTimeframe = String(req.query.timeframe || 'day').trim();
+  const timeframe = ALLOWED_OHLCV_TIMEFRAMES.has(rawTimeframe) ? rawTimeframe : 'day';
+  const aggregate = String(Math.min(60, Math.max(1, Math.floor(Number(req.query.aggregate) || 1))));
   const limit = Math.min(300, Math.max(10, Number(req.query.limit) || 300));
   const currency = (req.query.currency as string) === 'sol' ? 'sol' : 'usd';
   const poolAddress = ((req.query.pool as string) || DEFAULT_POOL_ADDR).trim();
   const tokenAddress = ((req.query.token as string) || TOKEN_MINT).trim();
+  if (!isValidSolanaAddress(poolAddress) || !isValidSolanaAddress(tokenAddress)) {
+    return res.status(400).json({ success: false, ohlcv: [], error: 'Invalid pool or token address.' });
+  }
   const cacheKey = `okx_${tokenAddress}_${timeframe}_${aggregate}_${currency}_${limit}`;
 
   const now = Date.now();
@@ -1520,6 +2135,10 @@ app.get('/api/market/ohlcv', async (req: Request, res: Response) => {
             ohlcv: ohlcvList,
             timestamp: now,
           };
+          if (ohlcvCache.size >= MAX_MARKET_CACHE_ENTRIES) {
+            const oldestKey = ohlcvCache.keys().next().value;
+            if (oldestKey) ohlcvCache.delete(oldestKey);
+          }
           ohlcvCache.set(cacheKey, { data: result, timestamp: now });
           return res.json(result);
         }
@@ -1577,6 +2196,9 @@ app.get('/api/market/ohlcv', async (req: Request, res: Response) => {
 // API: Real Pool Trades (never fabricates rows)
 app.get('/api/market/trades', async (req: Request, res: Response) => {
   const poolAddress = ((req.query.pool as string) || DEFAULT_POOL_ADDR).trim();
+  if (!isValidSolanaAddress(poolAddress)) {
+    return res.status(400).json({ success: false, trades: [], error: 'Invalid pool address.' });
+  }
   const now = Date.now();
   if (tradesCache && now - tradesCache.timestamp < 60000) {
     return res.json(tradesCache.data);
@@ -1645,7 +2267,7 @@ app.get('/api/referral/resolve', async (req: Request, res: Response) => {
           success: false,
           error: 'This wallet is already registered in AIQX Matrix.',
           isExistingUser: true,
-          existingUser: existing,
+          existingUser: existing ? maskUserForPublicApi(existing) : undefined,
         });
       }
       if (joiningWallet === refUser.wallet) {
@@ -1714,6 +2336,7 @@ app.get('/api/user/:wallet', async (req: Request, res: Response) => {
       });
     }
 
+    const compact = String(req.query.compact || '') === '1';
     const wallet = user.wallet;
     const [earnings, referrals] = await Promise.all([
       db.getUserEarnings(wallet),
@@ -1729,32 +2352,86 @@ app.get('/api/user/:wallet', async (req: Request, res: Response) => {
     let downlineRewardEarnings = 0;
     let contributionEarnings = 0;
 
-    for (const earn of earnings) {
-      const isCrossover =
-        earn.category === 'crossover_split' ||
-        Boolean(earn.notes && earn.notes.includes('CROSSOVER'));
+    const categoryCounts = {
+      l1Count: 0,
+      l2Count: 0,
+      l3Count: 0,
+      crossoverCount: 0,
+      recycleCount: 0,
+      leaderCount: 0,
+      grantCount: 0,
+    };
 
-      if (isCrossover) {
+    const latestByCategory: Record<string, any> = {
+      direct: null,
+      l2: null,
+      l3: null,
+      crossover: null,
+      recycle: null,
+      leader: null,
+      grant: null,
+      any: null,
+    };
+    const latestTsByCategory: Record<string, number> = {
+      direct: -1,
+      l2: -1,
+      l3: -1,
+      crossover: -1,
+      recycle: -1,
+      leader: -1,
+      grant: -1,
+      any: -1,
+    };
+
+    const recordLatest = (key: string, earn: any, ts: number) => {
+      if (ts >= latestTsByCategory[key]) {
+        latestTsByCategory[key] = ts;
+        latestByCategory[key] = earn;
+      }
+    };
+
+    for (const earn of earnings) {
+      if (earn.category === 'system_fixed' || earn.category === 'slot_fee_treasury') {
+        continue;
+      }
+
+      const ts = earn.timestamp ? new Date(earn.timestamp).getTime() : 0;
+      const safeTs = Number.isFinite(ts) ? ts : 0;
+      recordLatest('any', earn, safeTs);
+
+      const isCrossoverNote = Boolean(earn.notes && earn.notes.includes('CROSSOVER'));
+      if (earn.category === 'crossover_split' || isCrossoverNote) {
         crossoverCount++;
       }
 
       if (earn.category === 'crossover_split') {
         crossoverEarnings += Number(earn.amount);
+        categoryCounts.crossoverCount++;
+        recordLatest('crossover', earn, safeTs);
       } else if (earn.category === 'upline_recycle') {
         uplineRecycleEarnings += Number(earn.amount);
-        if (earn.notes && earn.notes.includes('CROSSOVER')) {
-          crossoverEarnings += Number(earn.amount);
-        }
+        categoryCounts.recycleCount++;
+        recordLatest('recycle', earn, safeTs);
       } else if (earn.category === 'downline_leader_reward') {
         downlineRewardEarnings += Number(earn.amount);
+        categoryCounts.leaderCount++;
+        recordLatest('leader', earn, safeTs);
       } else if (earn.category === 'contribution_grant') {
         contributionEarnings += Number(earn.amount);
-      } else if (earn.level === 1 || earn.category === 'l1_reward') {
+        categoryCounts.grantCount++;
+        recordLatest('grant', earn, safeTs);
+      } else if (earn.category === 'l1_reward' || (!earn.category && earn.level === 1)) {
         l1Earnings += Number(earn.amount);
-      } else if (earn.level === 2 || earn.category === 'l2_reward') {
+        categoryCounts.l1Count++;
+        recordLatest('direct', earn, safeTs);
+      } else if (earn.category === 'l2_reward' || (!earn.category && earn.level === 2)) {
         l2Earnings += Number(earn.amount);
-      } else if (earn.level === 3 || earn.category === 'l3_reward') {
+        categoryCounts.l2Count++;
+        recordLatest('l2', earn, safeTs);
+      } else if (earn.category === 'l3_reward' || (!earn.category && earn.level === 3)) {
         l3Earnings += Number(earn.amount);
+        categoryCounts.l3Count++;
+        recordLatest('l3', earn, safeTs);
       }
     }
 
@@ -1767,16 +2444,44 @@ app.get('/api/user/:wallet', async (req: Request, res: Response) => {
       downlineRewardEarnings +
       contributionEarnings;
 
-    const safeEarnings = earnings.map((e) => ({
-      ...e,
-      wallet: maskOwnerWallet(e.wallet),
-      sourceWallet: maskOwnerWallet(e.sourceWallet),
-    }));
-    const safeReferralsTree = {
-      l1: referrals.l1.map(maskUserForPublicApi),
-      l2: referrals.l2.map(maskUserForPublicApi),
-      l3: referrals.l3.map(maskUserForPublicApi),
+    const maskEarning = (e: any) =>
+      e
+        ? {
+            ...e,
+            wallet: maskOwnerWallet(e.wallet),
+            sourceWallet: maskOwnerWallet(e.sourceWallet),
+          }
+        : null;
+
+    const maskedLatestByCategory = {
+      direct: maskEarning(latestByCategory.direct),
+      l2: maskEarning(latestByCategory.l2),
+      l3: maskEarning(latestByCategory.l3),
+      crossover: maskEarning(latestByCategory.crossover),
+      recycle: maskEarning(latestByCategory.recycle),
+      leader: maskEarning(latestByCategory.leader),
+      grant: maskEarning(latestByCategory.grant),
+      any: maskEarning(latestByCategory.any),
     };
+
+    const safeEarnings = compact
+      ? [...earnings]
+          .filter((e) => e.category !== 'system_fixed' && e.category !== 'slot_fee_treasury')
+          .sort(
+            (a, b) =>
+              new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime()
+          )
+          .slice(0, 25)
+          .map(maskEarning)
+      : earnings.map(maskEarning);
+
+    const safeReferralsTree = compact
+      ? { l1: [], l2: [], l3: [] }
+      : {
+          l1: referrals.l1.map(maskUserForPublicApi),
+          l2: referrals.l2.map(maskUserForPublicApi),
+          l3: referrals.l3.map(maskUserForPublicApi),
+        };
 
     res.json({
       success: true,
@@ -1792,6 +2497,8 @@ app.get('/api/user/:wallet', async (req: Request, res: Response) => {
         downlineRewardEarnings,
         contributionEarnings,
         totalEarnings,
+        categoryCounts,
+        latestByCategory: maskedLatestByCategory,
         history: safeEarnings,
       },
       referrals: {
@@ -1823,14 +2530,24 @@ app.post('/api/join/verify-and-register', async (req: Request, res: Response) =>
       return res.status(400).json({ success: false, error: 'Sponsor ID or wallet is required' });
     }
 
-    // 1. Prevent duplicate transaction processing (Idempotency)
-    const isProcessed = await db.isSignatureProcessed(signature);
+    // 1. Prevent duplicate / concurrent transaction processing (Idempotency)
+    const cleanSig = signature.trim();
+    if (inFlightSignatures.has(cleanSig)) {
+      return res.status(409).json({
+        success: false,
+        error: 'This transaction is currently being verified.',
+      });
+    }
+    const isProcessed = await db.isSignatureProcessed(cleanSig);
     if (isProcessed) {
       return res.status(409).json({
         success: false,
         error: 'This transaction signature has already been processed and registered.',
       });
     }
+
+    inFlightSignatures.add(cleanSig);
+    try {
 
     // 2. Prevent duplicate user registration
     const existingUser = await db.getUser(joiningWallet);
@@ -2001,9 +2718,12 @@ app.post('/api/join/verify-and-register', async (req: Request, res: Response) =>
     res.json({
       success: true,
       message: `Member #${nextUserId} successfully registered in AIQX Matrix X.`,
-      user: newUser,
+      user: maskUserForPublicApi(newUser),
       distribution,
     });
+    } finally {
+      inFlightSignatures.delete(cleanSig);
+    }
   } catch (error: any) {
     console.error('[API /join/verify-and-register] Error:', error);
     res.status(500).json({ success: false, error: error.message || 'Internal registration error' });

@@ -22,6 +22,7 @@ import {
   OFFICIAL_AIQX_MINT,
   VERIFIED_POOL_ADDRESS,
 } from '../lib/marketData';
+import { getFastCache, setFastCache } from '../lib/fastCache';
 
 interface RealCandlestickChartProps {
   poolMetrics: PoolMetrics;
@@ -93,9 +94,25 @@ export const RealCandlestickChart: FC<RealCandlestickChartProps> = ({
   const [selectedTimeframe, setSelectedTimeframe] = useState<TimeframeOption>('1D');
   const [chartMode, setChartMode] = useState<ChartMode>('candle');
 
-  const [candles, setCandles] = useState<OhlcvCandle[]>([]);
-  const [dataSource, setDataSource] = useState<string>('');
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const poolAddress = poolMetrics.address || VERIFIED_POOL_ADDRESS;
+  const tfConfig = TIMEFRAME_MAP[selectedTimeframe];
+  const ohlcvCacheKey = `ohlcv:${poolAddress}:${selectedTimeframe}`;
+
+  const [candles, setCandles] = useState<OhlcvCandle[]>(() => {
+    const cached = getFastCache<any>(`ohlcv:${poolMetrics.address || VERIFIED_POOL_ADDRESS}:1D`, 120_000);
+    if (cached && cached.success && Array.isArray(cached.ohlcv) && cached.ohlcv.length > 0) {
+      return dedupeCandles(parseGeckoOhlcv(cached.ohlcv));
+    }
+    return [];
+  });
+  const [dataSource, setDataSource] = useState<string>(() => {
+    const cached = getFastCache<any>(`ohlcv:${poolMetrics.address || VERIFIED_POOL_ADDRESS}:1D`, 120_000);
+    return typeof cached?.source === 'string' ? cached.source : '';
+  });
+  const [isLoading, setIsLoading] = useState<boolean>(() => {
+    const cached = getFastCache<any>(`ohlcv:${poolMetrics.address || VERIFIED_POOL_ADDRESS}:1D`, 120_000);
+    return !(cached && cached.success && Array.isArray(cached.ohlcv) && cached.ohlcv.length > 0);
+  });
   const [ohlcvError, setOhlcvError] = useState<string | null>(null);
   const [hoveredCandle, setHoveredCandle] = useState<OhlcvCandle | null>(null);
 
@@ -104,12 +121,22 @@ export const RealCandlestickChart: FC<RealCandlestickChartProps> = ({
   const mainSeriesRef = useRef<ISeriesApi<'Area'> | ISeriesApi<'Candlestick'> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
   const candlesMapRef = useRef<Map<number, OhlcvCandle>>(new Map());
-
-  const poolAddress = poolMetrics.address || VERIFIED_POOL_ADDRESS;
-  const tfConfig = TIMEFRAME_MAP[selectedTimeframe];
+  const fetchSeqRef = useRef<number>(0);
 
   const fetchMarketHistory = useCallback(async () => {
-    setIsLoading(true);
+    const seq = ++fetchSeqRef.current;
+    const cached = getFastCache<any>(ohlcvCacheKey, 120_000);
+    const hasCached = Boolean(
+      cached && cached.success && Array.isArray(cached.ohlcv) && cached.ohlcv.length > 0
+    );
+
+    if (hasCached) {
+      setCandles(dedupeCandles(parseGeckoOhlcv(cached.ohlcv)));
+      setDataSource(typeof cached.source === 'string' ? cached.source : '');
+      setIsLoading(false);
+    } else {
+      setIsLoading(true);
+    }
     setOhlcvError(null);
     const config = TIMEFRAME_MAP[selectedTimeframe];
 
@@ -117,26 +144,33 @@ export const RealCandlestickChart: FC<RealCandlestickChartProps> = ({
       const res = await fetch(
         `/api/market/ohlcv?pool=${encodeURIComponent(poolAddress)}&token=${encodeURIComponent(OFFICIAL_AIQX_MINT)}&timeframe=${config.tf}&aggregate=${config.agg}&limit=${config.limit}&currency=usd`
       );
-      const json = await res.json();
+      const json = await res.json().catch(() => null);
+      if (seq !== fetchSeqRef.current) return;
 
-      if (json.success && Array.isArray(json.ohlcv) && json.ohlcv.length > 0) {
+      if (json && json.success && Array.isArray(json.ohlcv) && json.ohlcv.length > 0) {
+        setFastCache(ohlcvCacheKey, json, { persist: false });
         setCandles(dedupeCandles(parseGeckoOhlcv(json.ohlcv)));
         setDataSource(typeof json.source === 'string' ? json.source : '');
         setOhlcvError(null);
-      } else {
+      } else if (!hasCached) {
         setCandles([]);
         setDataSource('');
-        setOhlcvError(json.error || 'Real candle history is currently unavailable.');
+        setOhlcvError(json?.error || 'Real candle history is currently unavailable.');
       }
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
       console.warn('Error fetching real market history:', err);
-      setCandles([]);
-      setDataSource('');
-      setOhlcvError('Unable to reach live OKX candle feed.');
+      if (!hasCached) {
+        setCandles([]);
+        setDataSource('');
+        setOhlcvError('Unable to reach live OKX candle feed.');
+      }
     } finally {
-      setIsLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setIsLoading(false);
+      }
     }
-  }, [selectedTimeframe, poolAddress]);
+  }, [selectedTimeframe, poolAddress, ohlcvCacheKey]);
 
   useEffect(() => {
     setHoveredCandle(null);
@@ -164,10 +198,14 @@ export const RealCandlestickChart: FC<RealCandlestickChartProps> = ({
       return;
     }
 
+    const rect = container.getBoundingClientRect();
+    const initWidth = Math.max(Math.floor(rect.width || container.clientWidth || 0), 300);
+    const initHeight = Math.max(Math.floor(rect.height || container.clientHeight || 0), 380);
+
     if (!chartRef.current) {
       const chart = createChart(container, {
-        width: container.clientWidth || 640,
-        height: container.clientHeight || 390,
+        width: initWidth,
+        height: initHeight,
         layout: {
           background: { type: ColorType.Solid, color: '#0B0E11' },
           textColor: '#8B949E',
@@ -341,6 +379,23 @@ export const RealCandlestickChart: FC<RealCandlestickChartProps> = ({
       chart.timeScale().fitContent();
     }
 
+    chart.resize(initWidth, initHeight);
+    const rafId = window.requestAnimationFrame(() => {
+      if (!chartRef.current || !chartContainerRef.current) return;
+      const r = chartContainerRef.current.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        chartRef.current.resize(Math.floor(r.width), Math.floor(r.height));
+        if (candles.length > tfConfig.defaultBars) {
+          chartRef.current.timeScale().setVisibleLogicalRange({
+            from: candles.length - tfConfig.defaultBars,
+            to: candles.length + 4,
+          });
+        } else {
+          chartRef.current.timeScale().fitContent();
+        }
+      }
+    });
+
     const handleCrosshairMove = (param: MouseEventParams) => {
       const t = param.time;
       if (typeof t !== 'number') {
@@ -353,6 +408,7 @@ export const RealCandlestickChart: FC<RealCandlestickChartProps> = ({
     chart.subscribeCrosshairMove(handleCrosshairMove);
 
     return () => {
+      window.cancelAnimationFrame(rafId);
       chart.unsubscribeCrosshairMove(handleCrosshairMove);
     };
   }, [candles, chartMode, tfConfig.isIntraday, tfConfig.defaultBars]);
@@ -367,10 +423,7 @@ export const RealCandlestickChart: FC<RealCandlestickChartProps> = ({
       for (const entry of entries) {
         const { width, height } = entry.contentRect;
         if (width > 0 && height > 0) {
-          chart.applyOptions({
-            width: Math.floor(width),
-            height: Math.floor(height),
-          });
+          chart.resize(Math.floor(width), Math.floor(height));
         }
       }
     });
@@ -400,18 +453,18 @@ export const RealCandlestickChart: FC<RealCandlestickChartProps> = ({
     dataSource === 'okx_dex' ? 'OKX DEX' : dataSource === 'geckoterminal' ? 'GeckoTerminal' : '';
 
   return (
-    <div className="h-full rounded-xl bg-[#11161E] border border-[#1E2533] overflow-hidden flex flex-col">
-      {/* Toolbar (strict single-height row) */}
-      <div className="h-[48px] px-3.5 border-b border-[#1E2533] flex items-center justify-between gap-2.5 overflow-x-auto">
-        <div className="flex items-center gap-2 min-w-0 shrink-0">
+    <div className="min-w-0 min-h-[464px] lg:min-h-0 lg:h-full rounded-xl bg-[#11161E] border border-[#1E2533] overflow-hidden flex flex-col">
+      {/* Toolbar */}
+      <div className="min-h-[44px] py-1.5 sm:py-0 sm:h-[48px] shrink-0 px-3 sm:px-3.5 border-b border-[#1E2533] flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
           {/* Timeframes */}
-          <div className="inline-flex items-center rounded-lg bg-[#0B0E11] p-0.5 border border-[#1E2533] shrink-0">
+          <div className="inline-flex items-center rounded-lg bg-[#0B0E11] p-0.5 border border-[#1E2533]">
             {(['1m', '5m', '15m', '1h', '4h', '1D', '1W'] as const).map((tf) => (
               <button
                 key={tf}
                 type="button"
                 onClick={() => setSelectedTimeframe(tf)}
-                className={`min-w-[36px] text-center px-2 py-1 rounded-md text-xs font-mono font-semibold tabular-nums whitespace-nowrap transition-colors cursor-pointer ${
+                className={`px-1.5 sm:px-2 sm:min-w-[36px] text-center py-1 rounded-md text-[11px] sm:text-xs font-mono font-semibold tabular-nums whitespace-nowrap transition-colors cursor-pointer ${
                   selectedTimeframe === tf
                     ? 'bg-[#1D2533] text-[#F5A623]'
                     : 'text-[#8B949E] hover:text-white'
@@ -427,7 +480,7 @@ export const RealCandlestickChart: FC<RealCandlestickChartProps> = ({
             <button
               type="button"
               onClick={() => setChartMode('line')}
-              className={`min-w-[60px] text-center px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+              className={`px-2 sm:px-2.5 sm:min-w-[60px] text-center py-1 rounded-md text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                 chartMode === 'line'
                   ? 'bg-[#1D2533] text-white'
                   : 'text-[#8B949E] hover:text-white'
@@ -438,7 +491,7 @@ export const RealCandlestickChart: FC<RealCandlestickChartProps> = ({
             <button
               type="button"
               onClick={() => setChartMode('candle')}
-              className={`min-w-[60px] text-center px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+              className={`px-2 sm:px-2.5 sm:min-w-[60px] text-center py-1 rounded-md text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                 chartMode === 'candle'
                   ? 'bg-[#1D2533] text-[#F5A623]'
                   : 'text-[#8B949E] hover:text-white'
@@ -450,9 +503,9 @@ export const RealCandlestickChart: FC<RealCandlestickChartProps> = ({
         </div>
       </div>
 
-      {/* Live OHLCV Readout Strip (strict fixed single-line height) */}
-      <div className="h-9 px-4 border-b border-[#1E2533]/80 bg-[#0D1117] text-[11px] font-mono tabular-nums text-[#8B949E] flex items-center justify-between gap-3 overflow-x-auto whitespace-nowrap">
-        <div className="flex items-center gap-x-3.5 min-w-0">
+      {/* Live OHLCV Readout Strip (wraps cleanly on small screens — zero horizontal scroll) */}
+      <div className="shrink-0 px-3 sm:px-4 py-1.5 sm:py-0 sm:h-9 border-b border-[#1E2533]/80 bg-[#0D1117] text-[10px] sm:text-[11px] font-mono tabular-nums text-[#8B949E] flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-3 gap-y-1">
+        <div className="flex flex-wrap items-center gap-x-2.5 sm:gap-x-3.5 gap-y-0.5 min-w-0">
           {activeCandle ? (
             <>
               {chartMode === 'candle' ? (
@@ -500,7 +553,7 @@ export const RealCandlestickChart: FC<RealCandlestickChartProps> = ({
       </div>
 
       {/* Interactive Chart Canvas */}
-      <div className="relative flex-1 w-full bg-[#0B0E11] h-[420px] lg:h-auto lg:min-h-0 overflow-hidden">
+      <div className="relative w-full bg-[#0B0E11] h-[380px] sm:h-[420px] min-h-[380px] lg:h-auto lg:min-h-0 lg:flex-1 overflow-hidden">
         <div
           ref={chartContainerRef}
           className="absolute inset-0 w-full h-full"

@@ -16,7 +16,7 @@ import { AppConfig, formatAddress, getExplorerUrl, isLikelySolanaSignature } fro
 import { SolanaLogo } from './SolanaLogo';
 import { EarningsRecord } from '../lib/referral-engine';
 
-export type NavigationTab = 'dashboard' | 'tiers' | 'team-picture' | 'terminal' | 'docs';
+export type NavigationTab = 'dashboard' | 'tiers' | 'team-picture' | 'terminal' | 'docs' | 'token-info';
 
 interface HeaderProps {
   config: AppConfig;
@@ -354,19 +354,25 @@ export const Header: FC<HeaderProps> = ({
                       );
                     })}
 
-                    {onOpenTokenGuide && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsMenuOpen(false);
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMenuOpen(false);
+                        if (onOpenTokenGuide) {
                           onOpenTokenGuide();
-                        }}
-                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-[#8B949E] hover:text-white hover:bg-[#171D27]/60 transition-colors cursor-pointer text-left"
-                      >
-                        <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                        <span>Token Info</span>
-                      </button>
-                    )}
+                        } else {
+                          setActiveTab('token-info');
+                        }
+                      }}
+                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer text-left ${
+                        activeTab === 'token-info'
+                          ? 'bg-[#171D27] text-[#F5A623]'
+                          : 'text-[#C9D1D9] hover:text-white hover:bg-[#171D27]/60'
+                      }`}
+                    >
+                      <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                      <span>Token Info</span>
+                    </button>
                   </nav>
 
                   <div className="p-2.5 border-t border-[#1E2533] space-y-2 bg-[#0D1117]/60">

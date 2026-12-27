@@ -4,6 +4,7 @@ import React, {
   useMemo,
   useCallback,
   useState,
+  useEffect,
   createContext,
   useContext,
 } from 'react';
@@ -17,6 +18,18 @@ import { SolflareWalletAdapter } from '@solana/wallet-adapter-solflare';
 import { WalletError, WalletNotReadyError, WalletConnectionError } from '@solana/wallet-adapter-base';
 import { getDefaultRpcProxyUrl } from '../lib/solana';
 import '@solana/wallet-adapter-react-ui/styles.css';
+
+function isLocalNetworkAccessError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const err = error as { name?: string; message?: string; code?: string; error?: { message?: string; code?: string } };
+  const msg = `${err.message || ''} ${err.error?.message || ''}`.toLowerCase();
+  const code = `${err.code || ''} ${err.error?.code || ''}`.toUpperCase();
+  return (
+    msg.includes('local network access') ||
+    msg.includes('loopback') ||
+    code.includes('ERROR_LOOPBACK_ACCESS_BLOCKED')
+  );
+}
 
 interface WalletNoticeContextValue {
   notice: string | null;
@@ -75,10 +88,19 @@ export const WalletProvider: FC<Props> = ({ children, rpcUrl }) => {
       return;
     }
 
-    if (error.name === 'WalletConnectionError' || error instanceof WalletConnectionError) {
-      if (error.message.includes('Local Network Access') || error.message.includes('permission denied')) {
+    if (
+      error.name === 'WalletConnectionError' ||
+      error instanceof WalletConnectionError ||
+      isLocalNetworkAccessError(error)
+    ) {
+      if (isLocalNetworkAccessError(error) || (error.message || '').toLowerCase().includes('permission denied')) {
+        try {
+          window.localStorage.removeItem('walletName');
+        } catch {
+          // Ignore storage errors inside restricted contexts
+        }
         setNotice(
-          'Browser local network access was blocked. Allow wallet extension access or open the app in a standard browser tab.'
+          'Browser blocked local network access needed for Mobile Wallet Adapter. Allow local network access in browser settings or open this app inside your wallet app.'
         );
       } else {
         setNotice(`${adapterName} connection request was cancelled or declined.`);
@@ -87,6 +109,46 @@ export const WalletProvider: FC<Props> = ({ children, rpcUrl }) => {
     }
 
     setNotice(error.message || 'An error occurred while connecting to the wallet.');
+  }, []);
+
+  // @solana-mobile/wallet-adapter-mobile's connect()/autoConnect() invokes #connect() without
+  // returning or catching the promise, so loopback/LNA errors escape as unhandled rejections
+  // even after WalletProvider's onError fires. Catch only those wallet connection rejections cleanly.
+  useEffect(() => {
+    const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason;
+      const isWalletConnectErr =
+        reason instanceof WalletConnectionError ||
+        (reason &&
+          typeof reason === 'object' &&
+          (reason as { name?: string }).name === 'WalletConnectionError') ||
+        isLocalNetworkAccessError(reason);
+
+      if (!isWalletConnectErr) return;
+
+      event.preventDefault();
+      if (isLocalNetworkAccessError(reason)) {
+        try {
+          window.localStorage.removeItem('walletName');
+        } catch {
+          // Ignore storage errors
+        }
+        setNotice(
+          'Browser blocked local network access needed for Mobile Wallet Adapter. Allow local network access in browser settings or open this app inside your wallet app.'
+        );
+      } else {
+        const msg =
+          reason instanceof Error && reason.message
+            ? reason.message
+            : 'Wallet connection request was cancelled or declined.';
+        setNotice(msg);
+      }
+    };
+
+    window.addEventListener('unhandledrejection', handleUnhandledRejection);
+    return () => {
+      window.removeEventListener('unhandledrejection', handleUnhandledRejection);
+    };
   }, []);
 
   return (

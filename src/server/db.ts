@@ -251,13 +251,39 @@ class LocalFileDatabase implements AppDatabase {
 
     this.data.users[user.wallet] = user;
 
-    // Update parent matrix slot tracking
-    if (user.matrixParentId) {
-      const parent = await this.getUserById(user.matrixParentId);
-      if (parent && parent.slotRecords && parent.slotRecords[1]) {
-        parent.slotRecords[1].filledCount += 1;
-        parent.slotRecords[1].occupantIds.push(user.id);
-        this.data.users[parent.wallet] = parent;
+    // Update direct sponsor's Level 1 slot tracking — auto-recycle & empty spots when full
+    // Permanent member list (sponsorId / uplines) remains completely intact.
+    if (user.sponsorId && user.sponsorId !== user.id) {
+      const sponsor = await this.getUserById(user.sponsorId);
+      if (sponsor) {
+        if (!sponsor.slotRecords) sponsor.slotRecords = {};
+        const prev = sponsor.slotRecords[1] || {
+          level: 1,
+          totalCapacity: 3,
+          filledCount: 0,
+          occupantIds: [],
+          completedCycles: 0,
+        };
+        const capacity = prev.totalCapacity || 3;
+        const nextOcc = [...(prev.occupantIds || []), user.id];
+        if (nextOcc.length >= capacity) {
+          sponsor.slotRecords[1] = {
+            level: 1,
+            totalCapacity: capacity,
+            filledCount: 0,
+            occupantIds: [],
+            completedCycles: (prev.completedCycles || 0) + 1,
+          };
+        } else {
+          sponsor.slotRecords[1] = {
+            level: 1,
+            totalCapacity: capacity,
+            filledCount: nextOcc.length,
+            occupantIds: nextOcc,
+            completedCycles: prev.completedCycles || 0,
+          };
+        }
+        this.data.users[sponsor.wallet] = sponsor;
       }
     }
 
@@ -271,6 +297,7 @@ class LocalFileDatabase implements AppDatabase {
       throw new Error(`User with wallet ${wallet} not found`);
     }
 
+    const wasAlreadyActive = Boolean(user.activeLevels && user.activeLevels.includes(level));
     const levels = new Set(user.activeLevels || [1]);
     levels.add(level);
     user.activeLevels = Array.from(levels).sort((a, b) => a - b);
@@ -289,8 +316,45 @@ class LocalFileDatabase implements AppDatabase {
       };
     }
 
+    const isNewActivation = !wasAlreadyActive;
     const normalized = enforceOwnerLevels(user);
     this.data.users[wallet] = normalized;
+
+    // Auto-place in sponsor's matching level slot & auto-recycle when capacity is reached
+    if (isNewActivation && level > 1 && normalized.sponsorId && normalized.sponsorId !== normalized.id && normalized.id != null) {
+      const sponsor = await this.getUserById(normalized.sponsorId);
+      if (sponsor && sponsor.activeLevels?.includes(level)) {
+        if (!sponsor.slotRecords) sponsor.slotRecords = {};
+        const prev = sponsor.slotRecords[level] || {
+          level,
+          totalCapacity: capacity,
+          filledCount: 0,
+          occupantIds: [],
+          completedCycles: 0,
+        };
+        const slotCap = prev.totalCapacity || capacity;
+        const nextOcc = [...(prev.occupantIds || []), normalized.id];
+        if (nextOcc.length >= slotCap) {
+          sponsor.slotRecords[level] = {
+            level,
+            totalCapacity: slotCap,
+            filledCount: 0,
+            occupantIds: [],
+            completedCycles: (prev.completedCycles || 0) + 1,
+          };
+        } else {
+          sponsor.slotRecords[level] = {
+            level,
+            totalCapacity: slotCap,
+            filledCount: nextOcc.length,
+            occupantIds: nextOcc,
+            completedCycles: prev.completedCycles || 0,
+          };
+        }
+        this.data.users[sponsor.wallet] = sponsor;
+      }
+    }
+
     this.saveData();
     return normalized;
   }

@@ -15,6 +15,7 @@ import tiersWave from '../assets/images/aiqx_tiers_wave_1798226207406.jpg';
 import { AppConfig, formatAddress, getExplorerUrl, isLikelySolanaSignature } from '../lib/solana';
 import { UserRecord } from '../lib/referral-engine';
 import { GROWTH_TIERS, getGrowthTier } from '../lib/tiers';
+import { getFastCache, setFastCache } from '../lib/fastCache';
 
 interface PayoutTraceLeg {
   recipientId: number | null;
@@ -34,6 +35,7 @@ interface TraceEvent {
   sourceActiveLevels?: number[];
   timestamp: string;
   userReceived: number;
+  userRole?: string | null;
   totalAmount: number;
   legs: PayoutTraceLeg[];
 }
@@ -45,6 +47,7 @@ interface TierOccupant {
   sponsorId: number | null;
   matrixParentId: number | null;
   placementType: 'direct' | 'spillover_above' | 'spillover_below' | 'reinvest' | 'crossover';
+  isRenewalSpot?: boolean;
   rewardEarned: number;
   timestamp: string;
   txSignature?: string;
@@ -58,6 +61,19 @@ interface UplineRef {
   wallet: string;
 }
 
+interface TierBreakdown {
+  l1Earned: number;
+  l2Earned: number;
+  l3Earned: number;
+  crossoverEarned: number;
+  crossoverCount: number;
+  recycleEarned: number;
+  recyclePayoutCount: number;
+  leaderEarned: number;
+  leaderCount: number;
+  payoutCount: number;
+}
+
 interface TierDetailResponse {
   success: boolean;
   slot?: {
@@ -65,13 +81,23 @@ interface TierDetailResponse {
     isUnlocked: boolean;
     totalEarned: number;
     partnersCount: number;
+    directPartnersCount?: number;
+    spilloverCount?: number;
+    overflowCount?: number;
     completedCycles: number;
     currentCycle: number;
     filledCount: number;
     capacity: number;
+    breakdown?: TierBreakdown;
     occupants: TierOccupant[];
   };
   traceEvents?: TraceEvent[];
+  tracePagination?: {
+    offset: number;
+    limit: number;
+    total: number;
+    hasMore: boolean;
+  };
   uplines?: {
     upline1: UplineRef | null;
     upline2: UplineRef | null;
@@ -198,8 +224,13 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
   isActivating = false,
   isReadOnly = false,
 }) => {
-  const [detail, setDetail] = useState<TierDetailResponse | null>(null);
+  const memberId = user.id || 1;
+  const slotCacheKey = `slot:${memberId}:${selectedLevel}`;
+  const [detail, setDetail] = useState<TierDetailResponse | null>(
+    () => getFastCache<TierDetailResponse>(`slot:${user.id || 1}:${selectedLevel}`, 180_000)
+  );
   const [loading, setLoading] = useState(false);
+  const [loadingMoreTraces, setLoadingMoreTraces] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedWallet, setCopiedWallet] = useState<string | null>(null);
   const [expandedTraceId, setExpandedTraceId] = useState<string | null>(null);
@@ -214,7 +245,6 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
     };
   }, []);
 
-  const memberId = user.id || 1;
   const activeTier = getGrowthTier(selectedLevel);
   const localUnlocked = Array.isArray(user.activeLevels)
     ? user.activeLevels.includes(selectedLevel)
@@ -222,28 +252,67 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
 
   const fetchTierDetail = useCallback(async () => {
     const seq = ++requestSeqRef.current;
-    setLoading(true);
+    const cached = getFastCache<TierDetailResponse>(slotCacheKey, 180_000);
+    if (cached && cached.success && cached.slot) {
+      setDetail(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError(null);
     try {
       const res = await fetch(
-        `/api/matrix/slot-detail?id=${encodeURIComponent(String(memberId))}&level=${selectedLevel}`
+        `/api/matrix/slot-detail?id=${encodeURIComponent(String(memberId))}&level=${selectedLevel}&traceOffset=0&traceLimit=50`
       );
       const data = await res.json().catch(() => null);
       if (seq !== requestSeqRef.current) return;
       if (res.ok && data?.success) {
+        setFastCache(slotCacheKey, data, { persist: true });
         setDetail(data);
-      } else {
+      } else if (!cached?.slot) {
         setError(data?.error || 'Unable to load tier data');
       }
     } catch {
       if (seq !== requestSeqRef.current) return;
-      setError('Connection error');
+      if (!cached?.slot) {
+        setError('Connection error');
+      }
     } finally {
       if (seq === requestSeqRef.current) {
         setLoading(false);
       }
     }
-  }, [memberId, selectedLevel]);
+  }, [memberId, selectedLevel, slotCacheKey]);
+
+  const handleLoadMoreTraces = useCallback(async () => {
+    if (loadingMoreTraces || !detail?.tracePagination?.hasMore) return;
+    const seq = requestSeqRef.current;
+    const nextOffset = detail.traceEvents?.length ?? 0;
+    setLoadingMoreTraces(true);
+    try {
+      const res = await fetch(
+        `/api/matrix/slot-detail?id=${encodeURIComponent(String(memberId))}&level=${selectedLevel}&traceOffset=${nextOffset}&traceLimit=50`
+      );
+      const data = await res.json().catch(() => null);
+      if (seq !== requestSeqRef.current) return;
+      if (res.ok && data?.success) {
+        setDetail((prev) => {
+          if (!prev) return data;
+          const existing = prev.traceEvents || [];
+          const incoming = Array.isArray(data.traceEvents) ? data.traceEvents : [];
+          return {
+            ...prev,
+            traceEvents: [...existing, ...incoming],
+            tracePagination: data.tracePagination,
+          };
+        });
+      }
+    } finally {
+      if (seq === requestSeqRef.current) {
+        setLoadingMoreTraces(false);
+      }
+    }
+  }, [detail, loadingMoreTraces, memberId, selectedLevel]);
 
   useEffect(() => {
     setExpandedTraceId(null);
@@ -269,11 +338,14 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
   const tierData = detail?.slot?.level === selectedLevel ? detail.slot : undefined;
   const isUnlocked = tierData?.isUnlocked ?? localUnlocked;
   const completedCycles = Number(tierData?.completedCycles ?? 0);
-  const partnersCount = Number(tierData?.partnersCount ?? 0);
+  const directPartnersCount = Number(tierData?.directPartnersCount ?? tierData?.partnersCount ?? 0);
   const totalEarned = Number(tierData?.totalEarned ?? 0);
   const capacity = Number(tierData?.capacity ?? activeTier.cycleSize);
+  const breakdown = tierData?.breakdown;
+  const passupCount = Number(breakdown?.crossoverCount ?? 0);
   const occupants = Array.isArray(tierData?.occupants) ? tierData.occupants : [];
   const upline1 = detail?.uplines?.upline1 || null;
+  const tracePagination = detail?.slot?.level === selectedLevel ? detail.tracePagination : undefined;
 
   const rawTraceEvents =
     detail?.slot?.level === selectedLevel && Array.isArray(detail.traceEvents)
@@ -418,18 +490,24 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
             </div>
           )}
 
-          {/* Band 2: Clean 3-Column Metric Hairline Strip (zero icons, pure typography) */}
-        <div className="grid grid-cols-3 divide-x divide-[#1E2533] border-b border-[#1E2533] bg-[#0D1117]/60">
+          {/* Band 2: Clean 4-Column Exact Metric Hairline Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-y sm:divide-y-0 divide-[#1E2533] border-b border-[#1E2533] bg-[#0D1117]/60">
           <div className="px-4 sm:px-8 py-4">
-            <div className="text-[11px] font-medium text-[#7D8590]">Team</div>
+            <div className="text-[11px] font-medium text-[#7D8590]">Direct</div>
             <div className="mt-1 font-mono text-lg sm:text-xl font-semibold tabular-nums text-white leading-none">
-              {isInitialLoad ? '—' : partnersCount.toLocaleString()}
+              {isInitialLoad ? '—' : directPartnersCount.toLocaleString()}
             </div>
           </div>
           <div className="px-4 sm:px-8 py-4">
             <div className="text-[11px] font-medium text-[#7D8590]">Recycles</div>
             <div className="mt-1 font-mono text-lg sm:text-xl font-semibold tabular-nums text-white leading-none">
               {isInitialLoad ? '—' : completedCycles.toLocaleString()}
+            </div>
+          </div>
+          <div className="px-4 sm:px-8 py-4">
+            <div className="text-[11px] font-medium text-[#7D8590]">Pass-ups</div>
+            <div className="mt-1 font-mono text-lg sm:text-xl font-semibold tabular-nums text-white leading-none">
+              {isInitialLoad ? '—' : passupCount.toLocaleString()}
             </div>
           </div>
           <div className="px-4 sm:px-8 py-4">
@@ -445,8 +523,8 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
           </div>
         </div>
 
-        {/* Band 3: Refined Position Grid (Zero dots, zero dashed clutter, uniform card proportions) */}
-        <div className="px-5 sm:px-8 py-7 sm:py-8 min-h-[144px] flex items-center border-b border-[#1E2533] bg-[#0B0E11]/40">
+        {/* Band 3: Refined Position Grid (Exact slot positions + overflow note when > capacity) */}
+        <div className="px-5 sm:px-8 py-7 sm:py-8 min-h-[144px] flex flex-col items-center justify-center gap-4 border-b border-[#1E2533] bg-[#0B0E11]/40">
           <div className={`w-full mx-auto ${getPositionMaxWidth(capacity)}`}>
             <div className={`grid ${getPositionGridClass(capacity)} gap-2.5 sm:gap-3`}>
               {isInitialLoad
@@ -467,7 +545,7 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
                           type="button"
                           disabled={!clickable}
                           onClick={() => onPreviewMemberId?.(occ.userId)}
-                          title={`ID ${occ.userId} · +${Number(occ.rewardEarned || 0).toLocaleString()} AIQX · ${activeLevels.length}/5 tiers`}
+                          title={`ID ${occ.userId}${occ.sponsorId ? ` · Sponsor ID ${occ.sponsorId}` : ''} · +${Number(occ.rewardEarned || 0).toLocaleString()} AIQX · ${activeLevels.length}/5 tiers`}
                           className={`group h-[78px] rounded-xl px-3 py-2.5 flex flex-col justify-between text-left transition-colors duration-150 ${
                             isRenewal
                               ? 'bg-[#171510] border border-[#F5A623]/45 hover:border-[#F5A623]'
@@ -478,7 +556,7 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
                             <span className={isRenewal ? 'text-[#F5A623] font-medium' : 'text-[#7D8590]'}>
                               {isRenewal ? 'Renew' : ''}
                             </span>
-                            <span className="font-semibold tabular-nums text-[#F5A623]">
+                            <span className={`font-semibold tabular-nums ${Number(occ.rewardEarned || 0) > 0 ? 'text-[#F5A623]' : 'text-[#7D8590]'}`}>
                               +{Number(occ.rewardEarned || 0).toLocaleString()}
                             </span>
                           </div>
@@ -512,16 +590,18 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
           </div>
         </div>
 
-        {/* Band 4: Clean Tap-to-Trace Members Ledger (Zero dots, hairline rows, obsidian & gold trace) */}
+        {/* Band 4: Clean Tap-to-Trace Members Ledger (Paginated for thousands of records) */}
         <div className="flex flex-col">
           <div className="px-5 sm:px-8 py-3.5 flex items-center justify-between border-b border-[#1E2533]">
-            <h2 className="text-xs font-semibold text-white">Members</h2>
+            <h2 className="text-xs font-semibold text-white">Members &amp; Payouts</h2>
             <span className="font-mono text-[11px] tabular-nums text-[#7D8590]">
-              {isInitialLoad ? '—' : traceEvents.length}
+              {isInitialLoad
+                ? '—'
+                : (tracePagination?.total ?? traceEvents.length).toLocaleString()}
             </span>
           </div>
 
-          <div className="h-[300px] overflow-y-auto">
+          <div className="h-[340px] overflow-y-auto">
             {isInitialLoad ? (
               <div className="divide-y divide-[#1E2533]">
                 {[0, 1, 2].map((i) => (
@@ -554,16 +634,16 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
                       }`}
                     >
                       <div className="flex items-center gap-3 sm:gap-5 min-w-0">
-                        <span className="font-mono text-xs font-semibold text-white tabular-nums shrink-0 w-14">
+                        <span className="font-mono text-xs font-semibold text-white tabular-nums shrink-0 w-16">
                           {ev.sourceUserId ? `ID ${ev.sourceUserId}` : formatAddress(ev.sourceWallet, 4)}
                         </span>
 
                         <span
-                          className={`text-xs font-medium shrink-0 w-14 ${
+                          className={`text-xs font-medium shrink-0 w-24 truncate ${
                             ev.eventType === 'recycle' ? 'text-[#F5A623]' : 'text-[#8B949E]'
                           }`}
                         >
-                          {formatEventLabel(ev.eventType)}
+                          {ev.userRole || formatEventLabel(ev.eventType)}
                         </span>
 
                         {ev.sourceActiveLevels && ev.sourceActiveLevels.length > 0 && (
@@ -728,6 +808,23 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
                   </div>
                 );
               })}
+              {tracePagination?.hasMore && (
+                <div className="px-5 sm:px-8 py-3 bg-[#0B0E11]/60">
+                  <button
+                    type="button"
+                    onClick={handleLoadMoreTraces}
+                    disabled={loadingMoreTraces}
+                    className="w-full py-2 rounded-lg bg-[#11161E] hover:bg-[#171D28] border border-[#1E2533] text-xs font-medium text-[#C9D1D9] hover:text-white transition-colors cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-2"
+                  >
+                    {loadingMoreTraces && <RefreshCw className="w-3 h-3 animate-spin" />}
+                    <span>
+                      {loadingMoreTraces
+                        ? 'Loading…'
+                        : `Load more (${(tracePagination.total - traceEvents.length).toLocaleString()} remaining)`}
+                    </span>
+                  </button>
+                </div>
+              )}
               </div>
             )}
           </div>

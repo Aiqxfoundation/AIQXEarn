@@ -353,31 +353,38 @@ export function getTop3DownlineLeaders(
   amount: number;
   isFallback?: boolean;
 }> {
-  // 1. Identify members in user's downline (L1, L2, L3)
-  const direct = allUsers.filter((u) => u.upline1 === userWallet);
-  const indirect = allUsers.filter((u) => u.upline2 === userWallet);
-  const thirdLine = allUsers.filter((u) => u.upline3 === userWallet);
-
+  // 1. Single O(N) pass to gather user's downline (L1, L2, L3) and count every wallet's 3-line score
   const downlineMembersMap = new Map<string, UserRecord>();
-  for (const m of [...direct, ...indirect, ...thirdLine]) {
-    if (m.wallet !== userWallet) {
-      downlineMembersMap.set(m.wallet, m);
+  const lineScoreByWallet = new Map<string, number>();
+
+  for (const u of allUsers) {
+    if (u.upline1) {
+      lineScoreByWallet.set(u.upline1, (lineScoreByWallet.get(u.upline1) || 0) + 1);
+      if (u.upline1 === userWallet && u.wallet !== userWallet) {
+        downlineMembersMap.set(u.wallet, u);
+      }
+    }
+    if (u.upline2) {
+      lineScoreByWallet.set(u.upline2, (lineScoreByWallet.get(u.upline2) || 0) + 1);
+      if (u.upline2 === userWallet && u.wallet !== userWallet) {
+        downlineMembersMap.set(u.wallet, u);
+      }
+    }
+    if (u.upline3) {
+      lineScoreByWallet.set(u.upline3, (lineScoreByWallet.get(u.upline3) || 0) + 1);
+      if (u.upline3 === userWallet && u.wallet !== userWallet) {
+        downlineMembersMap.set(u.wallet, u);
+      }
     }
   }
 
   const downlineList = Array.from(downlineMembersMap.values());
 
-  // 2. Score each downline member by total members in their 3 lines
-  const scoredMembers = downlineList.map((m) => {
-    const mDirect = allUsers.filter((u) => u.upline1 === m.wallet).length;
-    const mIndirect = allUsers.filter((u) => u.upline2 === m.wallet).length;
-    const mThird = allUsers.filter((u) => u.upline3 === m.wallet).length;
-    const score = mDirect + mIndirect + mThird;
-    return {
-      user: m,
-      score,
-    };
-  });
+  // 2. Score each downline member in O(1)
+  const scoredMembers = downlineList.map((m) => ({
+    user: m,
+    score: lineScoreByWallet.get(m.wallet) || 0,
+  }));
 
   // Sort by score descending, then by earlier join time
   scoredMembers.sort((a, b) => {

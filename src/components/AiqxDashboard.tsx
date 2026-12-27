@@ -26,6 +26,25 @@ interface AiqxDashboardProps {
     downlineRewardEarnings?: number;
     contributionEarnings?: number;
     totalEarnings: number;
+    categoryCounts?: {
+      l1Count: number;
+      l2Count: number;
+      l3Count: number;
+      crossoverCount: number;
+      recycleCount: number;
+      leaderCount: number;
+      grantCount: number;
+    };
+    latestByCategory?: {
+      direct?: EarningsRecord | null;
+      l2?: EarningsRecord | null;
+      l3?: EarningsRecord | null;
+      crossover?: EarningsRecord | null;
+      recycle?: EarningsRecord | null;
+      leader?: EarningsRecord | null;
+      grant?: EarningsRecord | null;
+      any?: EarningsRecord | null;
+    };
     history: EarningsRecord[];
   };
   referrals: {
@@ -56,40 +75,57 @@ interface AiqxDashboardProps {
 
 const formatPctWidth = (pct: number) => `${pct}%`;
 
-// SVG Donut Ring for 50 / 30 / 5 / 15 exact split
-const SplitDonut: FC<{ totalEarned: number }> = ({ totalEarned }) => {
+interface DonutSegment {
+  value: number;
+  color: string;
+}
+
+// SVG Donut Ring reflecting real earned distribution across reward streams
+const SplitDonut: FC<{ totalEarned: number; segments: DonutSegment[] }> = ({
+  totalEarned,
+  segments,
+}) => {
   const r = 52;
   const c = 2 * Math.PI * r;
-  const segments = [
-    { pct: 0.5, color: '#F5A623' },
-    { pct: 0.3, color: '#10B981' },
-    { pct: 0.05, color: '#60A5FA' },
-    { pct: 0.15, color: '#2E384D' },
-  ];
+  const activeSegments = segments.filter((s) => s.value > 0);
+  const sum = activeSegments.reduce((acc, s) => acc + s.value, 0);
 
   let offset = 0;
   return (
     <div className="relative w-36 h-36 shrink-0 flex items-center justify-center">
       <svg viewBox="0 0 128 128" className="w-full h-full -rotate-90" aria-hidden="true">
-        {segments.map((seg, i) => {
-          const dash = c * seg.pct - 3;
-          const currentOffset = offset;
-          offset += c * seg.pct;
-          return (
-            <circle
-              key={i}
-              cx="64"
-              cy="64"
-              r={r}
-              fill="none"
-              stroke={seg.color}
-              strokeWidth="12"
-              strokeDasharray={`${Math.max(dash, 2)} ${c}`}
-              strokeDashoffset={-currentOffset}
-              strokeLinecap="butt"
-            />
-          );
-        })}
+        {sum > 0 ? (
+          activeSegments.map((seg, i) => {
+            const pct = seg.value / sum;
+            const gap = activeSegments.length > 1 ? 3 : 0;
+            const dash = c * pct - gap;
+            const currentOffset = offset;
+            offset += c * pct;
+            return (
+              <circle
+                key={i}
+                cx="64"
+                cy="64"
+                r={r}
+                fill="none"
+                stroke={seg.color}
+                strokeWidth="12"
+                strokeDasharray={`${Math.max(dash, 2)} ${c}`}
+                strokeDashoffset={-currentOffset}
+                strokeLinecap="butt"
+              />
+            );
+          })
+        ) : (
+          <circle
+            cx="64"
+            cy="64"
+            r={r}
+            fill="none"
+            stroke="#1E2533"
+            strokeWidth="12"
+          />
+        )}
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
         <span className="text-lg font-mono font-bold tabular-nums text-white leading-none">
@@ -145,12 +181,6 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
   const totalEarned = Number(earnings.totalEarnings) || 0;
   const totalEarnedUsd = baseTokenPriceUsd > 0 ? totalEarned * baseTokenPriceUsd : null;
 
-  const passUpAndCycle =
-    (Number(earnings.crossoverEarnings) || 0) +
-    (Number(earnings.uplineRecycleEarnings) || 0) +
-    (Number(earnings.downlineRewardEarnings) || 0) +
-    (Number(earnings.contributionEarnings) || 0);
-
   const formatShortTime = (iso?: string) => {
     if (!iso) return '';
     const d = new Date(iso);
@@ -167,71 +197,199 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
   };
 
   const incomeRows = useMemo(() => {
-    const sorted = [...(earnings.history || [])].sort(
+    const history = earnings.history || [];
+    const sorted = [...history].sort(
       (a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime()
     );
 
     const findLatest = (predicate: (e: EarningsRecord) => boolean) =>
       sorted.find(predicate) || null;
 
-    const latestDirect = findLatest(
-      (e) => e.category === 'l1_reward' || (!e.category && e.level === 1)
-    );
-    const latestL2 = findLatest(
-      (e) => e.category === 'l2_reward' || (!e.category && e.level === 2)
-    );
-    const latestL3 = findLatest(
-      (e) => e.category === 'l3_reward' || (!e.category && e.level === 3)
-    );
-    const latestBonus = findLatest(
-      (e) =>
-        e.category === 'crossover_split' ||
-        e.category === 'upline_recycle' ||
-        e.category === 'downline_leader_reward' ||
-        e.category === 'contribution_grant'
-    );
-    const latestAny = findLatest(
-      (e) => e.category !== 'system_fixed' && e.category !== 'slot_fee_treasury'
-    );
+    const sumCategory = (predicate: (e: EarningsRecord) => boolean, fallback: number) =>
+      history.length > 0
+        ? history.filter(predicate).reduce((acc, e) => acc + (Number(e.amount) || 0), 0)
+        : fallback;
 
-    return {
-      rows: [
-        {
-          key: 'direct',
-          label: 'Direct',
-          pct: 50,
-          color: 'bg-[#F5A623]',
-          latest: latestDirect,
-          total: Number(earnings.l1Earnings) || 0,
-        },
-        {
-          key: 'l2',
-          label: '2nd Circle',
-          pct: 30,
-          color: 'bg-[#10B981]',
-          latest: latestL2,
-          total: Number(earnings.l2Earnings) || 0,
-        },
-        {
-          key: 'l3',
-          label: '3rd Circle',
-          pct: 5,
-          color: 'bg-[#60A5FA]',
-          latest: latestL3,
-          total: Number(earnings.l3Earnings) || 0,
-        },
-        {
-          key: 'bonus',
-          label: 'Bonus',
-          pct: 15,
-          color: 'bg-[#4E5B75]',
-          latest: latestBonus,
-          total: passUpAndCycle,
-        },
-      ],
-      latestAny,
-    };
-  }, [earnings.history, earnings.l1Earnings, earnings.l2Earnings, earnings.l3Earnings, passUpAndCycle]);
+    const isCrossover = (e: EarningsRecord) => e.category === 'crossover_split';
+    const isUplineRecycle = (e: EarningsRecord) => e.category === 'upline_recycle';
+    const isLeaderReward = (e: EarningsRecord) => e.category === 'downline_leader_reward';
+    const isContribution = (e: EarningsRecord) => e.category === 'contribution_grant';
+
+    const serverCounts = earnings.categoryCounts;
+    const serverLatest = earnings.latestByCategory;
+
+    const directTotal = Number(earnings.l1Earnings) || 0;
+    const l2Total = Number(earnings.l2Earnings) || 0;
+    const l3Total = Number(earnings.l3Earnings) || 0;
+    const crossoverTotal =
+      serverCounts !== undefined
+        ? Number(earnings.crossoverEarnings) || 0
+        : sumCategory(isCrossover, Number(earnings.crossoverEarnings) || 0);
+    const recycleTotal =
+      serverCounts !== undefined
+        ? Number(earnings.uplineRecycleEarnings) || 0
+        : sumCategory(isUplineRecycle, Number(earnings.uplineRecycleEarnings) || 0);
+    const leaderTotal =
+      serverCounts !== undefined
+        ? Number(earnings.downlineRewardEarnings) || 0
+        : sumCategory(isLeaderReward, Number(earnings.downlineRewardEarnings) || 0);
+    const grantTotal =
+      serverCounts !== undefined
+        ? Number(earnings.contributionEarnings) || 0
+        : sumCategory(isContribution, Number(earnings.contributionEarnings) || 0);
+
+    const earnedSum =
+      directTotal + l2Total + l3Total + crossoverTotal + recycleTotal + leaderTotal + grantTotal;
+    const pctOfEarned = (val: number) => (earnedSum > 0 ? Math.min((val / earnedSum) * 100, 100) : 0);
+
+    const isDirect = (e: EarningsRecord) =>
+      e.category === 'l1_reward' || (!e.category && e.level === 1);
+    const isL2 = (e: EarningsRecord) =>
+      e.category === 'l2_reward' || (!e.category && e.level === 2);
+    const isL3 = (e: EarningsRecord) =>
+      e.category === 'l3_reward' || (!e.category && e.level === 3);
+
+    const countBy = (predicate: (e: EarningsRecord) => boolean) =>
+      history.filter(
+        (e) => e.category !== 'system_fixed' && e.category !== 'slot_fee_treasury' && predicate(e)
+      ).length;
+
+    const latestDirect =
+      serverLatest?.direct !== undefined
+        ? serverLatest.direct
+        : findLatest(
+            (e) => e.category !== 'system_fixed' && e.category !== 'slot_fee_treasury' && isDirect(e)
+          );
+    const latestL2 =
+      serverLatest?.l2 !== undefined
+        ? serverLatest.l2
+        : findLatest(
+            (e) => e.category !== 'system_fixed' && e.category !== 'slot_fee_treasury' && isL2(e)
+          );
+    const latestL3 =
+      serverLatest?.l3 !== undefined
+        ? serverLatest.l3
+        : findLatest(
+            (e) => e.category !== 'system_fixed' && e.category !== 'slot_fee_treasury' && isL3(e)
+          );
+    const latestCrossover =
+      serverLatest?.crossover !== undefined ? serverLatest.crossover : findLatest(isCrossover);
+    const latestRecycle =
+      serverLatest?.recycle !== undefined ? serverLatest.recycle : findLatest(isUplineRecycle);
+    const latestLeader =
+      serverLatest?.leader !== undefined ? serverLatest.leader : findLatest(isLeaderReward);
+    const latestGrant =
+      serverLatest?.grant !== undefined ? serverLatest.grant : findLatest(isContribution);
+    const latestAny =
+      serverLatest?.any !== undefined
+        ? serverLatest.any
+        : findLatest(
+            (e) => e.category !== 'system_fixed' && e.category !== 'slot_fee_treasury'
+          );
+
+    const coreRows = [
+      {
+        key: 'direct',
+        label: 'Direct',
+        shareLabel: '50%',
+        count: serverCounts ? serverCounts.l1Count : countBy(isDirect),
+        barPct: 50,
+        color: 'bg-[#F5A623]',
+        hex: '#F5A623',
+        latest: latestDirect,
+        total: directTotal,
+      },
+      {
+        key: 'l2',
+        label: '2nd Circle',
+        shareLabel: '30%',
+        count: serverCounts ? serverCounts.l2Count : countBy(isL2),
+        barPct: 30,
+        color: 'bg-[#10B981]',
+        hex: '#10B981',
+        latest: latestL2,
+        total: l2Total,
+      },
+      {
+        key: 'l3',
+        label: '3rd Circle',
+        shareLabel: '5%',
+        count: serverCounts ? serverCounts.l3Count : countBy(isL3),
+        barPct: 5,
+        color: 'bg-[#60A5FA]',
+        hex: '#60A5FA',
+        latest: latestL3,
+        total: l3Total,
+      },
+    ];
+
+    const bonusRows = [
+      {
+        key: 'crossover',
+        label: 'Pass-up',
+        shareLabel: 'Skip',
+        count: serverCounts ? serverCounts.crossoverCount : countBy(isCrossover),
+        barPct: pctOfEarned(crossoverTotal),
+        color: 'bg-[#A78BFA]',
+        hex: '#A78BFA',
+        latest: latestCrossover,
+        total: crossoverTotal,
+      },
+      {
+        key: 'recycle',
+        label: 'Recycle',
+        shareLabel: '50 AIQX',
+        count: serverCounts ? serverCounts.recycleCount : countBy(isUplineRecycle),
+        barPct: pctOfEarned(recycleTotal),
+        color: 'bg-[#2DD4BF]',
+        hex: '#2DD4BF',
+        latest: latestRecycle,
+        total: recycleTotal,
+      },
+      {
+        key: 'leader',
+        label: 'Leader',
+        shareLabel: '20/12/8',
+        count: serverCounts ? serverCounts.leaderCount : countBy(isLeaderReward),
+        barPct: pctOfEarned(leaderTotal),
+        color: 'bg-[#FB7185]',
+        hex: '#FB7185',
+        latest: latestLeader,
+        total: leaderTotal,
+      },
+      {
+        key: 'grant',
+        label: 'Grants',
+        shareLabel: 'Grant',
+        count: serverCounts ? serverCounts.grantCount : countBy(isContribution),
+        barPct: pctOfEarned(grantTotal),
+        color: 'bg-[#94A3B8]',
+        hex: '#94A3B8',
+        latest: latestGrant,
+        total: grantTotal,
+      },
+    ];
+
+    const totalCount = [...coreRows, ...bonusRows].reduce((acc, r) => acc + r.count, 0);
+
+    const donutSegments: DonutSegment[] = [...coreRows, ...bonusRows].map((r) => ({
+      value: r.total,
+      color: r.hex,
+    }));
+
+    return { coreRows, bonusRows, latestAny, earnedSum, totalCount, donutSegments };
+  }, [
+    earnings.history,
+    earnings.categoryCounts,
+    earnings.latestByCategory,
+    earnings.l1Earnings,
+    earnings.l2Earnings,
+    earnings.l3Earnings,
+    earnings.crossoverEarnings,
+    earnings.uplineRecycleEarnings,
+    earnings.downlineRewardEarnings,
+    earnings.contributionEarnings,
+  ]);
 
   const handleCopy = async (text: string, key: 'wallet' | 'link') => {
     try {
@@ -551,7 +709,10 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
                 </p>
               </div>
               <div className="scale-[0.72] origin-right -my-5 shrink-0">
-                <SplitDonut totalEarned={totalEarned} />
+                <SplitDonut
+                  totalEarned={incomeRows.earnedSum}
+                  segments={incomeRows.donutSegments}
+                />
               </div>
             </div>
 
@@ -560,14 +721,14 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
                 <thead>
                   <tr className="h-9 border-b border-[#1E2533] bg-[#11161E]/80 text-[11px] font-medium text-[#8B949E]">
                     <th className="w-[34%] px-3 text-left font-medium">Level</th>
-                    <th className="w-[16%] px-2 text-right font-medium">Share</th>
-                    <th className="w-[25%] px-2 text-right font-medium">Latest</th>
-                    <th className="w-[25%] px-3 text-right font-medium">Total</th>
+                    <th className="w-[20%] px-2 text-right font-medium">Share</th>
+                    <th className="w-[23%] px-2 text-right font-medium">Latest</th>
+                    <th className="w-[23%] px-3 text-right font-medium">Total</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#1E2533]">
-                  {incomeRows.rows.map((row) => (
-                    <tr key={row.key} className="h-12">
+                  {incomeRows.coreRows.map((row) => (
+                    <tr key={row.key} className="h-11">
                       <td className="px-3">
                         <div className="flex items-center gap-2 min-w-0">
                           <span className={`w-2 h-2 rounded-sm shrink-0 ${row.color}`} />
@@ -576,12 +737,69 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
                         <div className="mt-1 h-1 w-full rounded-full bg-[#171D27] overflow-hidden">
                           <div
                             className={`h-full rounded-full ${row.color}`}
-                            style={{ width: formatPctWidth(row.pct) }}
+                            style={{ width: formatPctWidth(row.barPct) }}
                           />
                         </div>
                       </td>
-                      <td className="px-2 text-right font-mono tabular-nums text-[#8B949E]">
-                        {row.pct}%
+                      <td className="px-2 text-right font-mono tabular-nums whitespace-nowrap">
+                        <div className="leading-tight">
+                          <div className="text-[#8B949E]">{row.shareLabel}</div>
+                          <div className="text-[10px] text-[#6E7681]">
+                            {row.count.toLocaleString()} tx
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-2 text-right font-mono tabular-nums">
+                        {row.latest ? (
+                          <div className="leading-tight">
+                            <div className="text-emerald-400 font-semibold whitespace-nowrap">
+                              +{(Number(row.latest.amount) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                            </div>
+                            <div className="text-[10px] text-[#6E7681] truncate">
+                              {row.latest.sourceUserId ? `ID ${row.latest.sourceUserId}` : formatShortTime(row.latest.timestamp)}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-[#4E5766]">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 text-right font-mono font-bold tabular-nums text-[#E6EDF3] whitespace-nowrap">
+                        {row.total.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                      </td>
+                    </tr>
+                  ))}
+
+                  {/* Section divider for additional member rewards */}
+                  <tr className="h-7 bg-[#11161E]/70">
+                    <td
+                      colSpan={4}
+                      className="px-3 text-[10px] font-semibold uppercase tracking-wider text-[#6E7681]"
+                    >
+                      Additional Rewards
+                    </td>
+                  </tr>
+
+                  {incomeRows.bonusRows.map((row) => (
+                    <tr key={row.key} className="h-11">
+                      <td className="px-3">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className={`w-2 h-2 rounded-sm shrink-0 ${row.color}`} />
+                          <span className="text-white font-medium truncate">{row.label}</span>
+                        </div>
+                        <div className="mt-1 h-1 w-full rounded-full bg-[#171D27] overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${row.color}`}
+                            style={{ width: formatPctWidth(row.barPct) }}
+                          />
+                        </div>
+                      </td>
+                      <td className="px-2 text-right font-mono tabular-nums whitespace-nowrap">
+                        <div className="leading-tight">
+                          <div className="text-[11px] text-[#8B949E]">{row.shareLabel}</div>
+                          <div className="text-[10px] text-[#6E7681]">
+                            {row.count.toLocaleString()} tx
+                          </div>
+                        </div>
                       </td>
                       <td className="px-2 text-right font-mono tabular-nums">
                         {row.latest ? (
@@ -606,14 +824,16 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
                 <tfoot>
                   <tr className="h-11 border-t border-[#1E2533] bg-[#11161E]/80 font-mono tabular-nums">
                     <td className="px-3 font-sans font-semibold text-white">Total</td>
-                    <td className="px-2 text-right text-[#8B949E]">100%</td>
+                    <td className="px-2 text-right text-[11px] text-[#8B949E] whitespace-nowrap">
+                      {incomeRows.totalCount.toLocaleString()} tx
+                    </td>
                     <td className="px-2 text-right text-emerald-400 font-semibold whitespace-nowrap">
                       {incomeRows.latestAny
                         ? `+${(Number(incomeRows.latestAny.amount) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}`
                         : '—'}
                     </td>
                     <td className="px-3 text-right text-[#F5A623] font-bold whitespace-nowrap">
-                      {totalEarned.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                      {incomeRows.earnedSum.toLocaleString(undefined, { maximumFractionDigits: 2 })}
                     </td>
                   </tr>
                 </tfoot>
