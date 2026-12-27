@@ -6,17 +6,13 @@ import {
   ExternalLink,
   SlidersHorizontal,
   RefreshCw,
-  Zap,
-  ShieldCheck,
-  Check,
-  Copy,
+  AlertCircle,
 } from 'lucide-react';
 import { SolanaLogo } from './SolanaLogo';
 import {
   PoolMetrics,
   calculateSwapQuote,
   OFFICIAL_AIQX_MINT,
-  VERIFIED_POOL_ADDRESS,
 } from '../lib/marketData';
 
 interface RealSwapTerminalProps {
@@ -32,71 +28,70 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
   aiqxBalance,
   onRefreshBalances,
 }) => {
-  const { connected, publicKey } = useWallet();
+  const { connected } = useWallet();
   const { setVisible } = useWalletModal();
 
   const [mode, setMode] = useState<'buy' | 'sell'>('buy');
   const [inputAmount, setInputAmount] = useState<string>('0.5');
   const [slippage, setSlippage] = useState<number>(1.0);
+  const [customSlippage, setCustomSlippage] = useState<string>('');
   const [showSettings, setShowSettings] = useState<boolean>(false);
+  const [invertRate, setInvertRate] = useState<boolean>(false);
   const [isRouting, setIsRouting] = useState<boolean>(false);
-  const [copiedMint, setCopiedMint] = useState<boolean>(false);
   const [swapError, setSwapError] = useState<string | null>(null);
 
   const parsedInput = parseFloat(inputAmount) || 0;
+  const hasRealRate = poolMetrics.loaded && poolMetrics.aiqxPerSol > 0;
+  const aiqxPerSol = hasRealRate ? poolMetrics.aiqxPerSol : 0;
+  const solPerAiqx = hasRealRate ? 1 / aiqxPerSol : 0;
 
-  // Real pool rate
-  const aiqxPerSol = poolMetrics.aiqxPerSol > 0 ? poolMetrics.aiqxPerSol : 382921.79;
-  const solPerAiqx = 1 / aiqxPerSol;
-
-  // Calculate real output and slippage
   const quote = useMemo(() => {
     return calculateSwapQuote({
       amountIn: parsedInput,
       mode,
       aiqxPerSol,
       slippagePct: slippage,
+      reserveSol: poolMetrics.mintAmountSol,
+      reserveAiqx: poolMetrics.mintAmountAiqx,
+      feeRate: poolMetrics.feeRate,
     });
-  }, [parsedInput, mode, aiqxPerSol, slippage]);
+  }, [parsedInput, mode, aiqxPerSol, slippage, poolMetrics.mintAmountSol, poolMetrics.mintAmountAiqx, poolMetrics.feeRate]);
 
-  // USD Values
   const inputUsdValue = useMemo(() => {
-    if (parsedInput <= 0) return 0;
+    if (!poolMetrics.loaded || parsedInput <= 0) return 0;
     return mode === 'buy'
       ? parsedInput * poolMetrics.solPriceUsd
       : parsedInput * poolMetrics.baseTokenPriceUsd;
-  }, [parsedInput, mode, poolMetrics.solPriceUsd, poolMetrics.baseTokenPriceUsd]);
+  }, [poolMetrics.loaded, parsedInput, mode, poolMetrics.solPriceUsd, poolMetrics.baseTokenPriceUsd]);
 
   const outputUsdValue = useMemo(() => {
-    if (quote.amountOut <= 0) return 0;
+    if (!poolMetrics.loaded || quote.amountOut <= 0) return 0;
     return mode === 'buy'
       ? quote.amountOut * poolMetrics.baseTokenPriceUsd
       : quote.amountOut * poolMetrics.solPriceUsd;
-  }, [quote.amountOut, mode, poolMetrics.baseTokenPriceUsd, poolMetrics.solPriceUsd]);
+  }, [poolMetrics.loaded, quote.amountOut, mode, poolMetrics.baseTokenPriceUsd, poolMetrics.solPriceUsd]);
 
-  // Fast percentage buttons
+  const handleAmountChange = (raw: string) => {
+    setSwapError(null);
+    if (raw === '' || /^\d*\.?\d*$/.test(raw)) {
+      setInputAmount(raw);
+    }
+  };
+
   const handlePercent = (pct: number) => {
+    setSwapError(null);
     if (mode === 'buy') {
-      const maxAvailable = Math.max(0, solBalance - 0.008); // leave gas
+      const maxAvailable = Math.max(0, solBalance - 0.008);
       const target = (maxAvailable * pct) / 100;
-      setInputAmount(target.toFixed(4));
+      setInputAmount(target > 0 ? target.toFixed(4) : '0');
     } else {
       const target = (aiqxBalance * pct) / 100;
-      setInputAmount(target.toFixed(2));
+      setInputAmount(target > 0 ? target.toFixed(2) : '0');
     }
   };
 
-  const handleMax = () => {
-    if (mode === 'buy') {
-      const maxSol = Math.max(0, solBalance - 0.008);
-      setInputAmount(maxSol > 0 ? maxSol.toFixed(4) : '0');
-    } else {
-      setInputAmount(aiqxBalance > 0 ? aiqxBalance.toFixed(2) : '0');
-    }
-  };
-
-  // Switch buy/sell mode
   const handleSwitchMode = () => {
+    setSwapError(null);
     setMode((prev) => (prev === 'buy' ? 'sell' : 'buy'));
     if (quote.amountOut > 0) {
       setInputAmount(
@@ -107,14 +102,15 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
     }
   };
 
-  // Copy mint
-  const copyMint = () => {
-    navigator.clipboard.writeText(OFFICIAL_AIQX_MINT);
-    setCopiedMint(true);
-    setTimeout(() => setCopiedMint(false), 2000);
+  const handleCustomSlippage = (raw: string) => {
+    setCustomSlippage(raw);
+    const num = parseFloat(raw);
+    if (Number.isFinite(num) && num >= 0.1 && num <= 50) {
+      setSlippage(num);
+    }
   };
 
-  // Direct Swap Execution Link to Raydium Official AMM Pair
+
   const raydiumUrl = useMemo(() => {
     return mode === 'buy'
       ? `https://raydium.io/swap/?inputMint=sol&outputMint=${OFFICIAL_AIQX_MINT}`
@@ -128,18 +124,27 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
       return;
     }
 
+    if (!hasRealRate) {
+      setSwapError('Waiting for live Raydium pool rate.');
+      return;
+    }
+
+    if (parsedInput <= 0) {
+      setSwapError('Enter an amount to swap.');
+      return;
+    }
+
     if (mode === 'buy' && parsedInput > solBalance) {
-      setSwapError(`Insufficient SOL balance. Available: ${solBalance.toFixed(4)} SOL`);
+      setSwapError(`Insufficient SOL balance (${solBalance.toFixed(4)} SOL available).`);
       return;
     }
 
     if (mode === 'sell' && parsedInput > aiqxBalance) {
-      setSwapError(`Insufficient AIQX balance. Available: ${aiqxBalance.toFixed(2)} AIQX`);
+      setSwapError(`Insufficient AIQX balance (${aiqxBalance.toFixed(2)} AIQX available).`);
       return;
     }
 
     setIsRouting(true);
-    // Instant real route opening
     setTimeout(() => {
       setIsRouting(false);
       try {
@@ -147,277 +152,332 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
       } catch (e) {
         console.warn('Could not open swap link:', e);
       }
-    }, 400);
+    }, 300);
   };
 
+  const impactLabel =
+    quote.estimatedPriceImpactPct >= 5
+      ? 'High'
+      : quote.estimatedPriceImpactPct >= 2
+      ? 'Moderate'
+      : 'Low';
+
+  const impactColor =
+    quote.estimatedPriceImpactPct >= 5
+      ? 'text-rose-400'
+      : quote.estimatedPriceImpactPct >= 2
+      ? 'text-amber-400'
+      : 'text-emerald-400';
+
+  const displayedRate = !hasRealRate
+    ? '—'
+    : invertRate
+    ? `1 AIQX ≈ ${solPerAiqx.toFixed(8)} SOL`
+    : `1 SOL ≈ ${aiqxPerSol.toLocaleString(undefined, { maximumFractionDigits: 2 })} AIQX`;
+
+  const payBalanceText =
+    mode === 'buy' ? `${solBalance.toFixed(4)} SOL` : `${aiqxBalance.toLocaleString(undefined, { maximumFractionDigits: 2 })} AIQX`;
+  const receiveBalanceText =
+    mode === 'buy' ? `${aiqxBalance.toLocaleString(undefined, { maximumFractionDigits: 2 })} AIQX` : `${solBalance.toFixed(4)} SOL`;
+
+  const feePercentLabel =
+    poolMetrics.feeRate !== null ? `${(poolMetrics.feeRate * 100).toFixed(2)}%` : null;
+
   return (
-    <div className="rounded-xl bg-[#11161E] border border-[#1E2533] p-5 shadow-2xl flex flex-col justify-between space-y-4">
-      {/* Top Header: Buy / Sell Switcher & Settings */}
-      <div className="flex items-center justify-between pb-3 border-b border-[#1E2533]">
-        <div className="inline-flex rounded-lg bg-[#0B0E11] p-1 border border-[#1E2533]">
-          <button
-            onClick={() => setMode('buy')}
-            className={`px-4 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
-              mode === 'buy'
-                ? 'bg-[#F5A623] text-[#0B0E11] shadow-[0_2px_8px_rgba(245,166,35,0.25)]'
-                : 'text-[#8B949E] hover:text-white'
-            }`}
-          >
-            BUY AIQX
-          </button>
-          <button
-            onClick={() => setMode('sell')}
-            className={`px-4 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
-              mode === 'sell'
-                ? 'bg-[#F5A623] text-[#0B0E11] shadow-[0_2px_8px_rgba(245,166,35,0.25)]'
-                : 'text-[#8B949E] hover:text-white'
-            }`}
-          >
-            SELL AIQX
-          </button>
-        </div>
-
-        <div className="flex items-center space-x-1.5">
-          <button
-            onClick={() => setShowSettings(!showSettings)}
-            title="Slippage settings"
-            className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
-              showSettings
-                ? 'bg-[#171D27] text-[#F5A623] border-[#F5A623]/40'
-                : 'bg-[#0B0E11] text-[#8B949E] border-[#1E2533] hover:text-white'
-            }`}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-          </button>
-          {onRefreshBalances && (
-            <button
-              onClick={onRefreshBalances}
-              title="Refresh Wallet Balances"
-              className="p-1.5 rounded-lg bg-[#0B0E11] text-[#8B949E] border border-[#1E2533] hover:text-[#F5A623] transition-colors cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Slippage Settings Drawer */}
-      {showSettings && (
-        <div className="p-3 rounded-lg bg-[#0B0E11] border border-[#1E2533] space-y-2 text-xs">
-          <div className="flex items-center justify-between text-[#8B949E]">
-            <span>Slippage Tolerance</span>
-            <span className="font-mono text-[#F5A623] font-bold">{slippage}%</span>
-          </div>
-          <div className="grid grid-cols-4 gap-2 font-mono">
-            {[0.5, 1.0, 2.5, 5.0].map((val) => (
-              <button
-                key={val}
-                onClick={() => setSlippage(val)}
-                className={`py-1 rounded text-center text-xs transition-colors cursor-pointer ${
-                  slippage === val
-                    ? 'bg-[#F5A623] text-[#0B0E11] font-bold'
-                    : 'bg-[#171D27] text-white hover:bg-[#1E2533]'
-                }`}
-              >
-                {val}%
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Input: You Pay */}
-      <div className="p-3.5 rounded-xl bg-[#0B0E11] border border-[#1E2533] space-y-1.5">
-        <div className="flex items-center justify-between text-[11px] text-[#8B949E]">
-          <span>You Pay</span>
-          <div className="flex items-center space-x-1">
-            <span>Balance:</span>
-            <span className="font-mono text-white font-semibold">
-              {mode === 'buy' ? `${solBalance.toFixed(4)} SOL` : `${aiqxBalance.toFixed(2)} AIQX`}
-            </span>
-            <button
-              onClick={handleMax}
-              className="ml-1 px-1.5 py-0.5 rounded bg-[#171D27] hover:bg-[#232B3B] text-[10px] font-mono text-[#F5A623] cursor-pointer"
-            >
-              MAX
-            </button>
-          </div>
-        </div>
-
+    <div className="h-full rounded-xl bg-[#11161E] border border-[#1E2533] p-5 flex flex-col justify-between gap-4">
+      <div className="space-y-4">
+        {/* Header: Segmented Buy/Sell & Utilities */}
         <div className="flex items-center justify-between gap-3">
-          <input
-            type="number"
-            min="0"
-            step="any"
-            value={inputAmount}
-            onChange={(e) => setInputAmount(e.target.value)}
-            placeholder="0.0"
-            className="w-full bg-transparent text-xl sm:text-2xl font-mono font-bold text-white focus:outline-none"
-          />
+          <div className="inline-flex rounded-lg bg-[#0B0E11] p-0.5 border border-[#1E2533]">
+            <button
+              type="button"
+              onClick={() => {
+                setSwapError(null);
+                setMode('buy');
+              }}
+              className={`px-4 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                mode === 'buy'
+                  ? 'bg-[#1D2533] text-emerald-400'
+                  : 'text-[#8B949E] hover:text-white'
+              }`}
+            >
+              Buy
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSwapError(null);
+                setMode('sell');
+              }}
+              className={`px-5 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                mode === 'sell'
+                  ? 'bg-[#1D2533] text-rose-400'
+                  : 'text-[#8B949E] hover:text-white'
+              }`}
+            >
+              Sell
+            </button>
+          </div>
 
-          <div className="flex items-center space-x-2 px-3 py-1.5 rounded-lg bg-[#171D27] border border-[#232B3B] shrink-0">
-            {mode === 'buy' ? (
-              <>
-                <div className="w-5 h-5 rounded-full bg-[#11161E] flex items-center justify-center p-0.5 border border-[#232B3B]">
-                  <SolanaLogo className="w-3.5 h-3.5" />
-                </div>
-                <span className="font-bold text-white text-sm">SOL</span>
-              </>
-            ) : (
-              <>
-                <img src="/aiqx-logo.png" alt="AIQX" className="w-5 h-5 rounded-full" />
-                <span className="font-bold text-white text-sm">AIQX</span>
-              </>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowSettings((prev) => !prev)}
+              title="Slippage settings"
+              aria-label="Slippage settings"
+              className={`p-2 rounded-lg border transition-colors cursor-pointer ${
+                showSettings
+                  ? 'bg-[#1D2533] text-[#F5A623] border-[#F5A623]/40'
+                  : 'bg-[#0B0E11] text-[#8B949E] border-[#1E2533] hover:text-white'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+            </button>
+            {onRefreshBalances && (
+              <button
+                type="button"
+                onClick={onRefreshBalances}
+                title="Refresh balances"
+                aria-label="Refresh balances"
+                className="p-2 rounded-lg bg-[#0B0E11] text-[#8B949E] border border-[#1E2533] hover:text-[#F5A623] transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
             )}
           </div>
         </div>
 
-        <div className="flex items-center justify-between text-[10px] text-[#6E7681] font-mono pt-1">
-          <span>≈ ${inputUsdValue.toFixed(2)} USD</span>
-          <div className="flex items-center space-x-1.5">
-            {[25, 50, 75, 100].map((pct) => (
-              <button
-                key={pct}
-                onClick={() => handlePercent(pct)}
-                className="px-1.5 py-0.5 rounded bg-[#171D27]/80 hover:bg-[#232B3B] hover:text-[#F5A623] cursor-pointer transition-colors"
-              >
-                {pct}%
-              </button>
-            ))}
+        {/* Collapsible Slippage Controls */}
+        {showSettings && (
+          <div className="p-3 rounded-lg bg-[#0B0E11] space-y-2.5 text-xs">
+            <div className="flex items-center justify-between text-[#8B949E]">
+              <span>Max slippage</span>
+              <span className="font-mono tabular-nums text-[#F5A623] font-semibold">
+                {slippage.toFixed(1)}%
+              </span>
+            </div>
+            <div className="grid grid-cols-5 gap-1.5 font-mono tabular-nums">
+              {[0.5, 1.0, 2.5, 5.0].map((val) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => {
+                    setSlippage(val);
+                    setCustomSlippage('');
+                  }}
+                  className={`py-1.5 rounded-md text-center text-[11px] transition-colors cursor-pointer ${
+                    slippage === val && customSlippage === ''
+                      ? 'bg-[#F5A623] text-[#0B0E11] font-semibold'
+                      : 'bg-[#171D27] text-[#C9D1D9] hover:text-white'
+                  }`}
+                >
+                  {val}%
+                </button>
+              ))}
+              <input
+                type="text"
+                inputMode="decimal"
+                placeholder="Custom"
+                value={customSlippage}
+                onChange={(e) => handleCustomSlippage(e.target.value)}
+                aria-label="Custom slippage percentage"
+                className="px-1.5 py-1.5 rounded-md bg-[#171D27] text-white text-[11px] text-center focus:outline-none focus:ring-1 focus:ring-[#F5A623]"
+              />
+            </div>
           </div>
-        </div>
-      </div>
-
-      {/* Mode Switch Invert Button */}
-      <div className="flex justify-center -my-2 relative z-10">
-        <button
-          onClick={handleSwitchMode}
-          className="w-8 h-8 rounded-full bg-[#171D27] border border-[#232B3B] hover:border-[#F5A623] text-[#F5A623] flex items-center justify-center transition-transform hover:rotate-180 duration-200 shadow-md cursor-pointer"
-        >
-          <ArrowDownUp className="w-3.5 h-3.5" />
-        </button>
-      </div>
-
-      {/* Output: You Receive */}
-      <div className="p-3.5 rounded-xl bg-[#0B0E11] border border-[#1E2533] space-y-1.5">
-        <div className="flex items-center justify-between text-[11px] text-[#8B949E]">
-          <span>You Receive (Calculated)</span>
-          <span>
-            Balance:{' '}
-            <span className="font-mono text-white font-semibold">
-              {mode === 'buy' ? `${aiqxBalance.toFixed(2)} AIQX` : `${solBalance.toFixed(4)} SOL`}
-            </span>
-          </span>
-        </div>
-
-        <div className="flex items-center justify-between gap-3">
-          <div className="text-xl sm:text-2xl font-mono font-bold text-[#F5A623] truncate">
-            {mode === 'buy'
-              ? quote.amountOut.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-              : quote.amountOut.toFixed(6)}
-          </div>
-
-          <div className="flex items-center space-x-2 px-3 py-1.5 rounded-lg bg-[#171D27] border border-[#232B3B] shrink-0">
-            {mode === 'buy' ? (
-              <>
-                <img src="/aiqx-logo.png" alt="AIQX" className="w-5 h-5 rounded-full" />
-                <span className="font-bold text-white text-sm">AIQX</span>
-              </>
-            ) : (
-              <>
-                <div className="w-5 h-5 rounded-full bg-[#11161E] flex items-center justify-center p-0.5 border border-[#232B3B]">
-                  <SolanaLogo className="w-3.5 h-3.5" />
-                </div>
-                <span className="font-bold text-white text-sm">SOL</span>
-              </>
-            )}
-          </div>
-        </div>
-
-        <div className="text-[10px] text-[#6E7681] font-mono">
-          ≈ ${outputUsdValue.toFixed(2)} USD
-        </div>
-      </div>
-
-      {/* Real Routing Breakdown */}
-      <div className="p-3 rounded-lg bg-[#0B0E11]/80 border border-[#1E2533] space-y-1.5 text-[11px] font-mono">
-        <div className="flex items-center justify-between text-[#8B949E]">
-          <span>Live Rate</span>
-          <span className="text-white font-semibold">
-            {quote.rateLabel}
-          </span>
-        </div>
-        <div className="flex items-center justify-between text-[#8B949E]">
-          <span>Guaranteed Minimum</span>
-          <span className="text-white">
-            {mode === 'buy'
-              ? `${quote.minReceived.toLocaleString(undefined, { maximumFractionDigits: 2 })} AIQX`
-              : `${quote.minReceived.toFixed(6)} SOL`}
-          </span>
-        </div>
-        <div className="flex items-center justify-between text-[#8B949E]">
-          <span>Price Impact</span>
-          <span className="text-emerald-400 font-bold">&lt; {quote.estimatedPriceImpactPct}%</span>
-        </div>
-        <div className="flex items-center justify-between text-[#8B949E]">
-          <span>Routing DEX</span>
-          <span className="text-[#F5A623]">Raydium AMM (Live Verified Pool)</span>
-        </div>
-      </div>
-
-      {/* Swap Error Banner */}
-      {swapError && (
-        <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs flex items-center justify-between">
-          <span>{swapError}</span>
-          <button
-            onClick={() => setSwapError(null)}
-            className="text-rose-400 hover:text-white font-bold ml-2 cursor-pointer"
-          >
-            ✕
-          </button>
-        </div>
-      )}
-
-      {/* Execute Swap Button */}
-      <button
-        onClick={handleExecuteSwap}
-        disabled={isRouting || parsedInput <= 0}
-        className="w-full py-3.5 rounded-lg bg-[#F5A623] hover:bg-[#e59917] disabled:opacity-50 text-[#0B0E11] font-extrabold text-sm transition-all shadow-[0_4px_16px_rgba(245,166,35,0.3)] flex items-center justify-center space-x-2 cursor-pointer"
-      >
-        {isRouting ? (
-          <>
-            <RefreshCw className="w-4 h-4 animate-spin" />
-            <span>Connecting to Raydium Pool...</span>
-          </>
-        ) : !connected ? (
-          <span>Connect Wallet to Swap</span>
-        ) : (
-          <>
-            <Zap className="w-4 h-4" />
-            <span>
-              {mode === 'buy' ? 'Swap SOL for AIQX' : 'Swap AIQX for SOL'}
-            </span>
-            <ExternalLink className="w-3.5 h-3.5 ml-1" />
-          </>
         )}
-      </button>
 
-      {/* Verified Contract Badge */}
-      <div className="pt-1 flex items-center justify-between text-[11px] text-[#8B949E]">
-        <div className="flex items-center space-x-1.5">
-          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-          <span>Verified SPL Token</span>
+        {/* Swap Amount Inputs */}
+        <div className="space-y-1">
+          {/* Pay Panel */}
+          <div className="p-4 rounded-xl bg-[#0B0E11] space-y-2.5">
+            <div className="flex items-center justify-between text-xs text-[#8B949E]">
+              <span>You pay</span>
+              <span className="font-mono tabular-nums">
+                Bal: <span className="text-[#E6EDF3]">{payBalanceText}</span>
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <input
+                type="text"
+                inputMode="decimal"
+                value={inputAmount}
+                onChange={(e) => handleAmountChange(e.target.value)}
+                placeholder="0.00"
+                aria-label={mode === 'buy' ? 'SOL amount to pay' : 'AIQX amount to sell'}
+                className="w-full min-w-0 bg-transparent text-2xl font-mono tabular-nums font-semibold text-white placeholder:text-[#484F58] focus:outline-none"
+              />
+
+              <div className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#171D27] shrink-0">
+                {mode === 'buy' ? (
+                  <>
+                    <SolanaLogo variant="badge" className="w-6 h-6" />
+                    <span className="font-semibold text-white text-sm">SOL</span>
+                  </>
+                ) : (
+                  <>
+                    <img
+                      src="/aiqx-logo.png"
+                      alt="AIQX"
+                      className="w-6 h-6 rounded-full object-cover shrink-0"
+                    />
+                    <span className="font-semibold text-white text-sm">AIQX</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-[#6E7681]">
+              <span>{hasRealRate ? `≈ $${inputUsdValue.toFixed(2)}` : '—'}</span>
+              <div className="flex items-center gap-1">
+                {[25, 50, 75, 100].map((pct) => (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() => handlePercent(pct)}
+                    className="px-1.5 py-0.5 rounded bg-[#171D27] text-[#8B949E] hover:text-[#F5A623] transition-colors cursor-pointer"
+                  >
+                    {pct === 100 ? 'MAX' : `${pct}%`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Direction Toggle */}
+          <div className="flex justify-center -my-3 relative z-10">
+            <button
+              type="button"
+              onClick={handleSwitchMode}
+              title="Switch swap direction"
+              aria-label="Switch swap direction"
+              className="w-8 h-8 rounded-full bg-[#171D27] border-2 border-[#11161E] text-[#C9D1D9] hover:text-[#F5A623] flex items-center justify-center transition-transform hover:rotate-180 duration-200 cursor-pointer"
+            >
+              <ArrowDownUp className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Receive Panel */}
+          <div className="p-4 rounded-xl bg-[#0B0E11] space-y-2.5">
+            <div className="flex items-center justify-between text-xs text-[#8B949E]">
+              <span>You receive</span>
+              <span className="font-mono tabular-nums">
+                Bal: <span className="text-[#E6EDF3]">{receiveBalanceText}</span>
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div className="text-2xl font-mono tabular-nums font-semibold text-[#E6EDF3] truncate">
+                {!hasRealRate
+                  ? '—'
+                  : mode === 'buy'
+                  ? quote.amountOut.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                  : quote.amountOut.toFixed(6)}
+              </div>
+
+              <div className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#171D27] shrink-0">
+                {mode === 'buy' ? (
+                  <>
+                    <img
+                      src="/aiqx-logo.png"
+                      alt="AIQX"
+                      className="w-6 h-6 rounded-full object-cover shrink-0"
+                    />
+                    <span className="font-semibold text-white text-sm">AIQX</span>
+                  </>
+                ) : (
+                  <>
+                    <SolanaLogo variant="badge" className="w-6 h-6" />
+                    <span className="font-semibold text-white text-sm">SOL</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="text-[11px] font-mono tabular-nums text-[#6E7681]">
+              {hasRealRate ? `≈ $${outputUsdValue.toFixed(2)}` : '—'}
+            </div>
+          </div>
         </div>
-        <div className="flex items-center space-x-1 font-mono">
-          <span>{OFFICIAL_AIQX_MINT.slice(0, 4)}...{OFFICIAL_AIQX_MINT.slice(-4)}</span>
-          <button
-            onClick={copyMint}
-            title="Copy Mint"
-            className="hover:text-white transition-colors cursor-pointer"
+
+        {/* Hairline Order Summary */}
+        <dl className="divide-y divide-[#1E2533]/80 text-xs pt-1">
+          <div className="py-2 flex items-center justify-between gap-2">
+            <dt className="text-[#8B949E]">Rate</dt>
+            <dd>
+              <button
+                type="button"
+                disabled={!hasRealRate}
+                onClick={() => setInvertRate((prev) => !prev)}
+                className="font-mono tabular-nums text-[#E6EDF3] hover:text-[#F5A623] disabled:hover:text-[#E6EDF3] transition-colors cursor-pointer"
+                title="Click to invert rate"
+              >
+                {displayedRate}
+              </button>
+            </dd>
+          </div>
+          <div className="py-2 flex items-center justify-between gap-2">
+            <dt className="text-[#8B949E]">Min received</dt>
+            <dd className="font-mono tabular-nums text-[#E6EDF3]">
+              {!hasRealRate
+                ? '—'
+                : mode === 'buy'
+                ? `${quote.minReceived.toLocaleString(undefined, { maximumFractionDigits: 2 })} AIQX`
+                : `${quote.minReceived.toFixed(6)} SOL`}
+            </dd>
+          </div>
+          <div className="py-2 flex items-center justify-between gap-2">
+            <dt className="text-[#8B949E]">Price impact</dt>
+            <dd className={`font-mono tabular-nums font-medium ${hasRealRate ? impactColor : 'text-[#8B949E]'}`}>
+              {!hasRealRate ? '—' : `${quote.estimatedPriceImpactPct}% · ${impactLabel}`}
+            </dd>
+          </div>
+          {feePercentLabel && (
+            <div className="py-2 flex items-center justify-between gap-2">
+              <dt className="text-[#8B949E]">Pool fee ({feePercentLabel})</dt>
+              <dd className="font-mono tabular-nums text-[#E6EDF3]">
+                {mode === 'buy'
+                  ? `${quote.feePaid.toFixed(5)} SOL`
+                  : `${quote.feePaid.toLocaleString(undefined, { maximumFractionDigits: 2 })} AIQX`}
+              </dd>
+            </div>
+          )}
+        </dl>
+      </div>
+
+      {/* Action Footer */}
+      <div className="space-y-3 pt-1">
+        {swapError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 p-2.5 rounded-lg bg-rose-500/10 text-rose-400 text-xs"
           >
-            {copiedMint ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-          </button>
-        </div>
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span className="flex-1">{swapError}</span>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={handleExecuteSwap}
+          disabled={isRouting || (connected && (!hasRealRate || parsedInput <= 0))}
+          className="w-full py-3.5 px-4 rounded-xl bg-[#F5A623] hover:bg-[#e59917] disabled:opacity-50 disabled:cursor-not-allowed text-[#0B0E11] font-semibold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
+        >
+          {isRouting ? (
+            <>
+              <RefreshCw className="w-4 h-4 animate-spin" />
+              <span>Opening Raydium…</span>
+            </>
+          ) : !connected ? (
+            <span>Connect wallet to swap</span>
+          ) : (
+            <>
+              <span>{mode === 'buy' ? 'Swap SOL for AIQX' : 'Swap AIQX for SOL'}</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </>
+          )}
+        </button>
       </div>
     </div>
   );

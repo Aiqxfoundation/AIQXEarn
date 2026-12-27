@@ -1,42 +1,49 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useWallet, useConnection } from '@solana/wallet-adapter-react';
-import { WalletMultiButton } from '@solana/wallet-adapter-react-ui';
 import { WalletProvider, useWalletNotice } from './context/WalletProvider';
 import { Header, NavigationTab } from './components/Header';
-import { AiqxSidebar } from './components/AiqxSidebar';
 import { AiqxDashboard } from './components/AiqxDashboard';
+import { NetworkGrowthPage } from './components/NetworkGrowthPage';
 import { DocsSection } from './components/DocsSection';
-import { RealCandlestickChart } from './components/RealCandlestickChart';
-import { RealSwapTerminal } from './components/RealSwapTerminal';
+import { DexTerminalPage } from './components/DexTerminalPage';
 import { JoinSection } from './components/JoinSection';
-import { SolanaLogo } from './components/SolanaLogo';
 import { TokenGuideModal } from './components/TokenGuideModal';
 import { TotalTeamPicture } from './components/matrix/TotalTeamPicture';
-import { SlotTreeView } from './components/matrix/SlotTreeView';
 
 import {
   DEFAULT_CONFIG,
   AppConfig,
   fetchSolBalance,
   fetchTokenBalance,
-  formatAddress,
-  getExplorerUrl,
 } from './lib/solana';
 import {
   PoolMetrics,
-  DEFAULT_POOL_METRICS,
-  OFFICIAL_AIQX_MINT,
+  EMPTY_POOL_METRICS,
   VERIFIED_POOL_ADDRESS,
 } from './lib/marketData';
-import { UserRecord, EarningsRecord, SystemPoolBreakdown } from './lib/referral-engine';
-import {
-  AlertTriangle,
-  Users,
-  TrendingUp,
-  Activity,
-  Zap,
-  Sparkles,
-} from 'lucide-react';
+import { UserRecord, EarningsRecord } from './lib/referral-engine';
+import { AlertTriangle, X } from 'lucide-react';
+
+const EMPTY_EARNINGS = {
+  l1Earnings: 0,
+  l2Earnings: 0,
+  l3Earnings: 0,
+  crossoverEarnings: 0,
+  crossoverCount: 0,
+  uplineRecycleEarnings: 0,
+  downlineRewardEarnings: 0,
+  contributionEarnings: 0,
+  totalEarnings: 0,
+  history: [] as EarningsRecord[],
+};
+
+const EMPTY_REFERRALS = {
+  l1Count: 0,
+  l2Count: 0,
+  l3Count: 0,
+  totalNetworkCount: 0,
+  tree: { l1: [] as UserRecord[], l2: [] as UserRecord[], l3: [] as UserRecord[] },
+};
 
 function AppContent() {
   const { publicKey, connected } = useWallet();
@@ -45,22 +52,18 @@ function AppContent() {
 
   const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
   const [activeTab, setActiveTab] = useState<NavigationTab>('dashboard');
-  const [selectedSlotLevel, setSelectedSlotLevel] = useState<number>(1);
-  const [isActivatingSlot, setIsActivatingSlot] = useState<boolean>(false);
+  const [selectedTierLevel, setSelectedTierLevel] = useState<number>(1);
+  const [isActivatingTier, setIsActivatingTier] = useState<boolean>(false);
   const [isTokenGuideOpen, setIsTokenGuideOpen] = useState<boolean>(false);
   const [isJoinModalOpen, setIsJoinModalOpen] = useState<boolean>(false);
+  const [appError, setAppError] = useState<string | null>(null);
+  const [isLoadingMember, setIsLoadingMember] = useState<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
 
-  // Live GeckoTerminal Pool Metrics
-  const [poolMetrics, setPoolMetrics] = useState<PoolMetrics>(DEFAULT_POOL_METRICS);
-
-  // Platform Stats
-  const [stats, setStats] = useState<{
-    totalRegisteredUsers: number;
-    totalAiqxDistributed: number;
-    totalSupply: number;
-    network: string;
-    systemPool: SystemPoolBreakdown;
-  } | null>(null);
+  // Real On-Chain Pool Metrics (Raydium v3 + Solana RPC)
+  const [poolMetrics, setPoolMetrics] = useState<PoolMetrics>(EMPTY_POOL_METRICS);
+  const [isPoolLoading, setIsPoolLoading] = useState<boolean>(false);
+  const [poolError, setPoolError] = useState<string | null>(null);
 
   // Connected User State
   const [isRegistered, setIsRegistered] = useState<boolean>(false);
@@ -76,18 +79,7 @@ function AppContent() {
     uplineRecycleEarnings?: number;
     downlineRewardEarnings?: number;
     history: EarningsRecord[];
-  }>({
-    l1Earnings: 0,
-    l2Earnings: 0,
-    l3Earnings: 0,
-    crossoverEarnings: 0,
-    crossoverCount: 0,
-    uplineRecycleEarnings: 0,
-    downlineRewardEarnings: 0,
-    contributionEarnings: 0,
-    totalEarnings: 0,
-    history: [],
-  });
+  }>(EMPTY_EARNINGS);
   const [referralsData, setReferralsData] = useState<{
     l1Count: number;
     l2Count: number;
@@ -98,26 +90,18 @@ function AppContent() {
       l2: UserRecord[];
       l3: UserRecord[];
     };
-  }>({
-    l1Count: 0,
-    l2Count: 0,
-    l3Count: 0,
-    totalNetworkCount: 0,
-    tree: { l1: [], l2: [], l3: [] },
-  });
+  }>(EMPTY_REFERRALS);
 
-  // Member Preview ID State
-  const [previewIdInput, setPreviewIdInput] = useState<string>('1');
+  // Member Lookup State
+  const [previewIdInput, setPreviewIdInput] = useState<string>('');
   const [isPreviewMode, setIsPreviewMode] = useState<boolean>(false);
   const [previewUserData, setPreviewUserData] = useState<UserRecord | null>(null);
-  const [previewEarningsData, setPreviewEarningsData] = useState<any>(null);
-  const [previewReferralsData, setPreviewReferralsData] = useState<any>(null);
+  const [previewEarningsData, setPreviewEarningsData] = useState<typeof EMPTY_EARNINGS | null>(null);
+  const [previewReferralsData, setPreviewReferralsData] = useState<typeof EMPTY_REFERRALS | null>(null);
 
   const [aiqxBalance, setAiqxBalance] = useState<number>(0);
   const [solBalance, setSolBalance] = useState<number>(0);
-  const [isLoadingUser, setIsLoadingUser] = useState<boolean>(false);
   const [referralParam, setReferralParam] = useState<string>('');
-  const [copiedHeroRef, setCopiedHeroRef] = useState<boolean>(false);
 
   // Extract ?ref= from URL
   useEffect(() => {
@@ -128,80 +112,129 @@ function AppContent() {
     }
   }, []);
 
-  // Fetch Live Pool Data from GeckoTerminal endpoint
+  // Fetch strictly real pool metrics from server (Raydium v3 + Solana RPC)
   const loadPoolMetrics = useCallback(async () => {
+    setIsPoolLoading(true);
     try {
       const res = await fetch('/api/market/pool');
       const data = await res.json();
-      if (data && data.success) {
-        setPoolMetrics((prev) => ({
-          ...prev,
-          address: data.poolAddress || prev.address,
-          name: data.name || prev.name,
-          baseTokenPriceUsd: data.baseTokenPriceUsd || prev.baseTokenPriceUsd,
-          baseTokenPriceSol: data.baseTokenPriceSol || prev.baseTokenPriceSol,
-          solPriceUsd: data.solPriceUsd || prev.solPriceUsd,
-          aiqxPerSol: data.aiqxPerSol || prev.aiqxPerSol,
-          fdvUsd: data.fdvUsd || prev.fdvUsd,
-          reserveUsd: data.reserveUsd || prev.reserveUsd,
-          priceChange24h: data.priceChange24h ?? prev.priceChange24h,
-          volume24hUsd: data.volume24hUsd || prev.volume24hUsd,
+      if (res.ok && data && data.success) {
+        setPoolMetrics({
+          address: data.poolAddress || VERIFIED_POOL_ADDRESS,
+          name: data.name || 'AIQX / SOL',
+          baseTokenPriceUsd: Number(data.baseTokenPriceUsd) || 0,
+          baseTokenPriceSol: Number(data.baseTokenPriceSol) || 0,
+          solPriceUsd: Number(data.solPriceUsd) || 0,
+          aiqxPerSol: Number(data.aiqxPerSol) || 0,
+          fdvUsd: data.fdvUsd !== null && data.fdvUsd !== undefined ? Number(data.fdvUsd) : null,
+          reserveUsd: Number(data.reserveUsd) || 0,
+          priceChange24h:
+            data.priceChange24h !== null && data.priceChange24h !== undefined
+              ? Number(data.priceChange24h)
+              : null,
+          volume24hUsd: Number(data.volume24hUsd) || 0,
+          mintAmountSol:
+            data.mintAmountSol !== null && data.mintAmountSol !== undefined
+              ? Number(data.mintAmountSol)
+              : null,
+          mintAmountAiqx:
+            data.mintAmountAiqx !== null && data.mintAmountAiqx !== undefined
+              ? Number(data.mintAmountAiqx)
+              : null,
+          feeRate:
+            data.feeRate !== null && data.feeRate !== undefined ? Number(data.feeRate) : null,
+          burnPercent:
+            data.burnPercent !== null && data.burnPercent !== undefined
+              ? Number(data.burnPercent)
+              : null,
+          totalSupply:
+            data.totalSupply !== null && data.totalSupply !== undefined
+              ? Number(data.totalSupply)
+              : null,
+          source: data.source,
+          loaded: true,
           updatedAt: Date.now(),
-        }));
+        });
+        setPoolError(null);
+      } else {
+        setPoolError(data?.error || 'Live market data is temporarily unavailable.');
       }
     } catch (err) {
       console.warn('Failed to load pool metrics:', err);
+      setPoolError('Unable to reach live market data endpoint.');
+    } finally {
+      setIsPoolLoading(false);
     }
   }, []);
 
-  // Fetch Public Config & Stats
+  // Fetch Public Config
   const loadPlatformData = useCallback(async () => {
     try {
-      const [configRes, statsRes] = await Promise.all([
-        fetch('/api/config').then((r) => r.json()).catch(() => DEFAULT_CONFIG),
-        fetch('/api/stats').then((r) => r.json()).catch(() => null),
-      ]);
-
+      const res = await fetch('/api/config');
+      if (!res.ok) return;
+      const configRes = await res.json();
       if (configRes) setConfig(configRes);
-      if (statsRes && statsRes.success) setStats(statsRes.stats);
     } catch (err) {
-      console.warn('Could not load config/stats:', err);
+      console.warn('Could not load config:', err);
     }
   }, []);
 
-  // Load Preview Data for a given ID or wallet
-  const loadPreviewMember = useCallback(async (idOrWallet: string | number) => {
-    try {
-      const res = await fetch(`/api/user/${idOrWallet}`);
-      const data = await res.json();
-      if (data && data.success && data.user) {
-        setPreviewUserData(data.user);
-        if (data.earnings) setPreviewEarningsData(data.earnings);
-        if (data.referrals) setPreviewReferralsData(data.referrals);
-        setIsPreviewMode(true);
-        setActiveTab('dashboard');
-      } else {
-        // If not found, try fallback to ID 1
-        const fallbackRes = await fetch(`/api/user/1`);
-        const fallbackData = await fallbackRes.json();
-        if (fallbackData && fallbackData.success && fallbackData.user) {
-          setPreviewUserData(fallbackData.user);
-          if (fallbackData.earnings) setPreviewEarningsData(fallbackData.earnings);
-          if (fallbackData.referrals) setPreviewReferralsData(fallbackData.referrals);
-          setIsPreviewMode(true);
-          setActiveTab('dashboard');
-        }
+  // Load Member Data for Preview/Inspection
+  const loadPreviewMember = useCallback(
+    async (
+      idOrWallet: string | number,
+      enterPreviewMode = true,
+      navigateToDashboard = enterPreviewMode
+    ): Promise<boolean> => {
+      const trimmed = String(idOrWallet ?? '').trim();
+      if (!trimmed) {
+        setAppError('Enter a valid member ID or wallet address.');
+        return false;
       }
-    } catch (e) {
-      console.warn('Failed to load preview user:', e);
-    }
-  }, []);
 
-  // Default seed preview of ID 1 on load
+      setIsLoadingMember(true);
+      try {
+        const res = await fetch(`/api/user/${encodeURIComponent(trimmed)}`);
+        const data = await res.json().catch(() => null);
+
+        if (res.ok && data && data.success && data.user) {
+          setPreviewUserData(data.user);
+          setPreviewEarningsData(data.earnings || EMPTY_EARNINGS);
+          setPreviewReferralsData(data.referrals || EMPTY_REFERRALS);
+          setAppError(null);
+          if (enterPreviewMode) {
+            setIsPreviewMode(true);
+            if (navigateToDashboard) {
+              setActiveTab('dashboard');
+            }
+          }
+          return true;
+        }
+
+        if (enterPreviewMode) {
+          setAppError(data?.error || `No member found for "${trimmed}".`);
+          return false;
+        }
+
+        // Initial default boot call only: surface an error if root cannot be loaded
+        setAppError(data?.error || 'Unable to load network member data.');
+        return false;
+      } catch (err) {
+        console.warn('Failed to load member:', err);
+        setAppError('Unable to reach the server. Please try again.');
+        return false;
+      } finally {
+        setIsLoadingMember(false);
+      }
+    },
+    []
+  );
+
+  // Initial load (quietly displays ID 1 without forcing preview banner)
   useEffect(() => {
     loadPlatformData();
     loadPoolMetrics();
-    loadPreviewMember('1');
+    loadPreviewMember('1', false, false);
     const interval = setInterval(loadPoolMetrics, 30000);
     return () => clearInterval(interval);
   }, [loadPlatformData, loadPoolMetrics, loadPreviewMember]);
@@ -211,14 +244,14 @@ function AppContent() {
     if (!publicKey) {
       setIsRegistered(false);
       setUserData(null);
+      setEarningsData(EMPTY_EARNINGS);
+      setReferralsData(EMPTY_REFERRALS);
       setAiqxBalance(0);
       setSolBalance(0);
       return;
     }
 
-    setIsLoadingUser(true);
     const walletAddress = publicKey.toBase58();
-
     try {
       const [solBal, tokenBal] = await Promise.all([
         fetchSolBalance(connection, walletAddress),
@@ -227,87 +260,122 @@ function AppContent() {
       setSolBalance(solBal);
       setAiqxBalance(tokenBal);
 
-      const res = await fetch(`/api/user/${walletAddress}`);
-      const data = await res.json();
+      const res = await fetch(`/api/user/${encodeURIComponent(walletAddress)}`);
+      const data = await res.json().catch(() => null);
 
-      if (data && data.success && data.registered) {
+      if (res.ok && data && data.success && data.registered && data.user) {
         setIsRegistered(true);
         setUserData(data.user);
-        if (data.earnings) setEarningsData(data.earnings);
-        if (data.referrals) setReferralsData(data.referrals);
-        // If wallet is connected, exit preview by default unless requested
-        setIsPreviewMode(false);
+        setEarningsData(data.earnings || EMPTY_EARNINGS);
+        setReferralsData(data.referrals || EMPTY_REFERRALS);
       } else {
         setIsRegistered(false);
         setUserData(null);
+        setEarningsData(EMPTY_EARNINGS);
+        setReferralsData(EMPTY_REFERRALS);
       }
     } catch (err) {
       console.warn('Error fetching user data:', err);
-    } finally {
-      setIsLoadingUser(false);
+      setAppError('Unable to refresh wallet account data.');
     }
   }, [publicKey, connection, config.tokenMint, config.decimals]);
 
+  // Always sync on both connect and disconnect so stale wallet state is cleared
   useEffect(() => {
-    if (connected && publicKey) {
-      loadUserData();
-    }
+    loadUserData();
   }, [connected, publicKey, loadUserData]);
 
-  // Handle preview search submission
   const handlePreviewSubmit = (idOrWallet: string) => {
-    loadPreviewMember(idOrWallet);
+    const trimmed = idOrWallet.trim();
+    if (!trimmed) {
+      setAppError('Enter a valid member ID or wallet address.');
+      return;
+    }
+    setPreviewIdInput(trimmed);
+    loadPreviewMember(trimmed, true, true);
   };
 
   const handleClearPreview = () => {
     setIsPreviewMode(false);
+    setPreviewIdInput('');
+    setAppError(null);
     if (userData) {
       setPreviewUserData(null);
+      setPreviewEarningsData(null);
+      setPreviewReferralsData(null);
     } else {
-      // If no wallet connected, preview root ID 1
-      loadPreviewMember('1');
+      loadPreviewMember('1', false, false);
     }
   };
 
-  // Determine active display user (either preview or connected user)
-  const displayUser = isPreviewMode ? previewUserData : (userData || previewUserData);
+  const displayUser = isPreviewMode ? previewUserData : userData || previewUserData;
   const displayEarnings = isPreviewMode
-    ? (previewEarningsData || earningsData)
-    : (userData ? earningsData : (previewEarningsData || earningsData));
+    ? previewEarningsData || EMPTY_EARNINGS
+    : userData
+    ? earningsData
+    : previewEarningsData || EMPTY_EARNINGS;
   const displayReferrals = isPreviewMode
-    ? (previewReferralsData || referralsData)
-    : (userData ? referralsData : (previewReferralsData || referralsData));
+    ? previewReferralsData || EMPTY_REFERRALS
+    : userData
+    ? referralsData
+    : previewReferralsData || EMPTY_REFERRALS;
 
-  const handleActivateSlot = async (slotConfig: any) => {
+  const isReadOnlyAccount = Boolean(
+    isPreviewMode ||
+      !connected ||
+      !userData ||
+      !displayUser ||
+      userData.wallet !== displayUser.wallet
+  );
+
+  // Calls existing backend tier-upgrade route strictly for the connected member's own wallet
+  const handleActivateTier = async (tierConfig: { level: number; entryFee: number }) => {
+    if (isReadOnlyAccount || !userData) {
+      setAppError('Connect this member wallet to unlock tiers.');
+      return;
+    }
+
     try {
-      setIsActivatingSlot(true);
-      const target = displayUser?.wallet || String(displayUser?.id || 1);
+      setIsActivatingTier(true);
+      setAppError(null);
       const res = await fetch('/api/matrix/upgrade-level', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          wallet: target,
-          level: slotConfig.level,
+          wallet: userData.wallet,
+          level: tierConfig.level,
         }),
       });
-      const data = await res.json();
-      if (data.success) {
-        await loadUserData();
-        await loadPlatformData();
-        if (displayUser?.id) {
-          await loadPreviewMember(String(displayUser.id));
-        }
+      const data = await res.json().catch(() => null);
+      if (res.ok && data && data.success) {
+        await Promise.all([loadUserData(), loadPlatformData(), loadPoolMetrics()]);
+        setActiveTab('tiers');
+      } else {
+        setAppError(data?.error || 'Unable to unlock this tier. Please try again.');
       }
     } catch (err) {
-      console.warn('Error upgrading slot:', err);
+      console.warn('Error activating tier:', err);
+      setAppError('Network error while unlocking tier. Please try again.');
     } finally {
-      setIsActivatingSlot(false);
+      setIsActivatingTier(false);
+    }
+  };
+
+  const handleRefreshAll = async () => {
+    setIsRefreshing(true);
+    try {
+      const tasks: Promise<unknown>[] = [loadPlatformData(), loadPoolMetrics(), loadUserData()];
+      if (displayUser?.id && (isPreviewMode || !userData)) {
+        tasks.push(loadPreviewMember(String(displayUser.id), isPreviewMode, false));
+      }
+      await Promise.all(tasks);
+    } finally {
+      setIsRefreshing(false);
     }
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#0B0E14] text-[#E6EDF3]">
-      {/* AIQX Matrix Top Bar */}
+    <div className="min-h-screen flex flex-col bg-[#0B0E11] text-[#E6EDF3]">
       <Header
         config={config}
         activeTab={activeTab}
@@ -324,16 +392,18 @@ function AppContent() {
         onPreviewSubmit={handlePreviewSubmit}
         isPreviewMode={isPreviewMode}
         onClearPreview={handleClearPreview}
+        accountKey={userData?.wallet || 'guest'}
+        payoutHistory={userData ? earningsData.history : []}
       />
 
-      {/* Global Notice Banner if needed */}
       {notice && (
-        <div className="bg-[#171D27] border-b border-[#F5A623]/30 px-4 py-2.5 text-xs text-[#E6EDF3] flex items-center justify-between">
-          <div className="flex items-center space-x-2 max-w-4xl">
+        <div className="bg-[#11161E] border-b border-[#F5A623]/30 px-4 py-2.5 text-xs text-[#E6EDF3] flex items-center justify-between">
+          <div className="flex items-center gap-2 max-w-4xl">
             <AlertTriangle className="w-4 h-4 text-[#F5A623] shrink-0" />
             <span className="leading-relaxed">{notice}</span>
           </div>
           <button
+            type="button"
             onClick={clearNotice}
             className="ml-4 px-2.5 py-0.5 rounded bg-[#1E2533] hover:bg-[#2A3448] text-white font-mono cursor-pointer transition-colors text-[11px]"
           >
@@ -342,125 +412,144 @@ function AppContent() {
         </div>
       )}
 
-      {/* Main Viewport Container with Left Sidebar */}
-      <div className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 flex gap-6">
-        {/* Left Sidebar (Desktop) */}
-        <AiqxSidebar
-          activeTab={activeTab}
-          setActiveTab={setActiveTab}
-          onOpenTokenGuide={() => setIsTokenGuideOpen(true)}
-          isRegistered={isRegistered}
-        />
+      {appError && (
+        <div
+          role="alert"
+          className="bg-[#1F1417] border-b border-[#3D2229] px-4 py-2.5 text-xs text-rose-200 flex items-center justify-between"
+        >
+          <div className="flex items-center gap-2 max-w-4xl">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span className="leading-relaxed">{appError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAppError(null)}
+            className="ml-4 px-2.5 py-0.5 rounded bg-[#2D1D22] hover:bg-[#3D272E] text-white font-mono cursor-pointer transition-colors text-[11px]"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
-        {/* Center / Right Operational Viewport */}
-        <main className="flex-1 min-w-0">
-          {/* TAB 1: UNIFIED AIQX MATRIX DASHBOARD */}
-          {activeTab === 'dashboard' && displayUser && (
-            <AiqxDashboard
-              config={config}
-              user={displayUser}
-              earnings={displayEarnings}
-              referrals={displayReferrals}
-              aiqxBalance={aiqxBalance}
-              solBalance={solBalance}
-              baseTokenPriceUsd={poolMetrics.baseTokenPriceUsd}
-              isPreviewMode={isPreviewMode}
-              onExitPreview={handleClearPreview}
-              onPreviewMemberId={(id) => {
-                setPreviewIdInput(String(id));
-                loadPreviewMember(String(id));
-              }}
-              onNavigateToDocs={() => setActiveTab('docs')}
-              onNavigateToTeamPicture={() => setActiveTab('team-picture')}
-              onNavigateToJoin={() => setIsJoinModalOpen(true)}
-              onInspectSlotLevel={(level) => {
-                setSelectedSlotLevel(level);
-                setActiveTab('slot-tree');
-              }}
-              onRefreshData={() => {
-                loadUserData();
-                loadPlatformData();
-              }}
-            />
-          )}
-
-          {/* TAB: DEDICATED SEPARATE SLOT TREE VIEW (STRUCTURED LIKE DASHBOARD) */}
-          {activeTab === 'slot-tree' && displayUser && (
-            <SlotTreeView
-              config={config}
-              user={displayUser}
-              slotLevel={selectedSlotLevel}
-              onSelectSlotLevel={(lvl) => setSelectedSlotLevel(lvl)}
-              onBackToDashboard={() => setActiveTab('dashboard')}
-              onActivateSlot={handleActivateSlot}
-              onPreviewMemberId={(id) => {
-                setPreviewIdInput(String(id));
-                loadPreviewMember(String(id));
-              }}
-              isActivating={isActivatingSlot}
-              baseTokenPriceUsd={poolMetrics.baseTokenPriceUsd}
-              totalEarnings={displayEarnings.totalEarnings}
-            />
-          )}
-
-          {/* TAB: FULL PICTURE OF TOTAL TEAM */}
-          {activeTab === 'team-picture' && (
-            <TotalTeamPicture
-              config={config}
-              currentUser={displayUser}
-              referrals={displayReferrals}
-              onPreviewMemberId={(id) => loadPreviewMember(id)}
-              onNavigateToSlots={() => setActiveTab('dashboard')}
-            />
-          )}
-
-          {/* TAB 2: TRADING TERMINAL & SWAP */}
-          {activeTab === 'terminal' && (
-            <div className="space-y-5">
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                <div className="lg:col-span-7 space-y-4">
-                  <RealCandlestickChart
-                    poolMetrics={poolMetrics}
-                    onRefreshPool={loadPoolMetrics}
-                  />
-                </div>
-                <div className="lg:col-span-5 space-y-4">
-                  <RealSwapTerminal
-                    poolMetrics={poolMetrics}
-                    solBalance={solBalance}
-                    aiqxBalance={aiqxBalance}
-                    onRefreshBalances={loadUserData}
-                  />
-                </div>
+      {/* Clean Full-Width Main Viewport */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        {(activeTab === 'dashboard' || activeTab === 'tiers') && !displayUser && (
+          <div className="rounded-2xl bg-[#11161E] border border-[#1E2533] p-10 text-center space-y-4">
+            {isLoadingMember ? (
+              <div className="space-y-2">
+                <div className="w-8 h-8 mx-auto rounded-full border-2 border-[#1E2533] border-t-[#F5A623] animate-spin" />
+                <p className="text-xs text-[#8B949E]">Loading member data...</p>
               </div>
-            </div>
-          )}
+            ) : (
+              <div className="space-y-3">
+                <p className="text-sm font-medium text-white">Unable to load member profile</p>
+                <p className="text-xs text-[#8B949E]">
+                  Check your connection and retry loading the network overview.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => loadPreviewMember('1', false, false)}
+                  className="px-4 py-2 rounded-lg bg-[#F5A623] hover:bg-[#E59917] text-[#0B0E11] text-xs font-bold cursor-pointer transition-colors"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
-          {/* TAB 3: DEDICATED INFORMATION & DOCS */}
-          {activeTab === 'docs' && (
-            <DocsSection
-              config={config}
-              onNavigateToMatrix={() => setActiveTab('dashboard')}
-              onNavigateToJoin={() => setIsJoinModalOpen(true)}
-            />
-          )}
-        </main>
-      </div>
+        {activeTab === 'dashboard' && displayUser && (
+          <AiqxDashboard
+            config={config}
+            user={displayUser}
+            earnings={displayEarnings}
+            referrals={displayReferrals}
+            aiqxBalance={aiqxBalance}
+            solBalance={solBalance}
+            baseTokenPriceUsd={poolMetrics.baseTokenPriceUsd}
+            isPreviewMode={isPreviewMode}
+            isReadOnly={isReadOnlyAccount}
+            isRefreshing={isRefreshing}
+            onExitPreview={handleClearPreview}
+            onPreviewMemberId={(id) => {
+              setPreviewIdInput(String(id));
+              loadPreviewMember(String(id), true, true);
+            }}
+            onNavigateToDocs={() => setActiveTab('docs')}
+            onNavigateToTeamPicture={() => setActiveTab('team-picture')}
+            onNavigateToJoin={() => setIsJoinModalOpen(true)}
+            onInspectTierLevel={(level) => {
+              setSelectedTierLevel(level);
+              setActiveTab('tiers');
+            }}
+            onRefreshData={handleRefreshAll}
+          />
+        )}
 
-      {/* Modal Join / Onboarding (Keeps everything on single dashboard) */}
+        {activeTab === 'tiers' && displayUser && (
+          <NetworkGrowthPage
+            config={config}
+            user={displayUser}
+            selectedLevel={selectedTierLevel}
+            onSelectLevel={setSelectedTierLevel}
+            onActivateTier={handleActivateTier}
+            onPreviewMemberId={(id) => {
+              setPreviewIdInput(String(id));
+              loadPreviewMember(String(id), true, true);
+            }}
+            onBack={() => setActiveTab('dashboard')}
+            isActivating={isActivatingTier}
+            isReadOnly={isReadOnlyAccount}
+            baseTokenPriceUsd={poolMetrics.baseTokenPriceUsd}
+          />
+        )}
+
+        {activeTab === 'team-picture' && (
+          <TotalTeamPicture
+            config={config}
+            currentUser={userData}
+            referrals={referralsData}
+            onPreviewMemberId={(id) => {
+              setPreviewIdInput(String(id));
+              loadPreviewMember(String(id), true, true);
+            }}
+          />
+        )}
+
+        {activeTab === 'terminal' && (
+          <DexTerminalPage
+            poolMetrics={poolMetrics}
+            poolError={poolError}
+            isPoolLoading={isPoolLoading}
+            solBalance={solBalance}
+            aiqxBalance={aiqxBalance}
+            onRefreshPool={loadPoolMetrics}
+            onRefreshBalances={loadUserData}
+          />
+        )}
+
+        {activeTab === 'docs' && (
+          <DocsSection
+            config={config}
+            onNavigateToGrowth={() => setActiveTab('tiers')}
+            onNavigateToJoin={() => setIsJoinModalOpen(true)}
+          />
+        )}
+      </main>
+
+      {/* Join AIQX Network Modal */}
       {isJoinModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm animate-fadeIn">
-          <div className="relative w-full max-w-xl bg-[#11161E] border border-[#1E2533] rounded-2xl p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div className="relative w-full max-w-2xl bg-[#11161E] border border-[#1E2533] rounded-2xl p-5 sm:p-6 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-4 border-b border-[#1E2533]">
-              <div className="flex items-center space-x-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#F5A623] animate-pulse" />
-                <h3 className="text-lg font-black text-white">Join AIQX Matrix X</h3>
-              </div>
+              <h3 className="text-base font-bold text-white">Join AIQX Network</h3>
               <button
+                type="button"
                 onClick={() => setIsJoinModalOpen(false)}
-                className="p-1.5 rounded-lg bg-[#171D27] hover:bg-[#1E2533] text-[#8B949E] hover:text-white transition-colors cursor-pointer"
+                aria-label="Close join modal"
+                className="p-1.5 rounded-lg bg-[#0B0E11] hover:bg-[#171D27] text-[#8B949E] hover:text-white transition-colors cursor-pointer"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 
@@ -491,47 +580,22 @@ function AppContent() {
         </div>
       )}
 
-      {/* Clean Footer */}
-      <footer className="border-t border-[#1E2533] bg-[#0B0E11] py-4 text-xs text-[#8B949E] mt-auto">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-3">
-          <div className="flex items-center space-x-2">
-            <SolanaLogo className="w-3.5 h-3.5" />
-            <span className="font-bold text-white text-xs">AIQX Matrix</span>
-            <span className="text-[#363E4D]">•</span>
-            <span className="text-[11px] text-[#6E7681]">Solana</span>
-          </div>
-
-          <div className="flex items-center space-x-4">
-            <button
-              onClick={() => setActiveTab('docs')}
-              className="text-[11px] text-[#8B949E] hover:text-[#F5A623] transition-colors cursor-pointer font-mono"
-            >
-              Docs
-            </button>
-            <button
-              onClick={() => setActiveTab('terminal')}
-              className="text-[11px] text-[#8B949E] hover:text-[#F5A623] transition-colors cursor-pointer font-mono"
-            >
-              DEX
-            </button>
-            <a
-              href="https://explorer.solana.com/address/AiqxkvBcvugexLRRxFXBYxT5ekcrSb9noosq3VqBTRFD"
-              target="_blank"
-              rel="noreferrer"
-              className="text-[11px] text-[#8B949E] hover:text-[#F5A623] transition-colors cursor-pointer font-mono"
-            >
-              Explorer
-            </a>
-          </div>
+      {/* Monumental Institutional Footer */}
+      <footer className="border-t border-[#1E2533] bg-[#0B0E11] py-12 sm:py-16 mt-auto">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col items-center justify-center text-center">
+          <p className="text-3xl sm:text-5xl md:text-6xl font-extrabold tracking-[-0.03em] leading-none text-white select-none">
+            AIQX <span className="text-[#F5A623]">FOUNDATION</span>
+          </p>
         </div>
       </footer>
 
-      {/* Token Guide Modal */}
       <TokenGuideModal
         isOpen={isTokenGuideOpen}
         onClose={() => setIsTokenGuideOpen(false)}
         config={config}
+        poolMetrics={poolMetrics}
         tokenPriceUsd={poolMetrics.baseTokenPriceUsd}
+        onNavigateToTrade={() => setActiveTab('terminal')}
       />
     </div>
   );

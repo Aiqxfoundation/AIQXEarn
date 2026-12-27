@@ -1,8 +1,5 @@
-import React, { FC, useState, useEffect } from 'react';
+import React, { FC, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
-  Users,
-  Crown,
-  ChevronRight,
   ExternalLink,
   Copy,
   Check,
@@ -10,10 +7,13 @@ import {
   ZoomIn,
   ZoomOut,
   RotateCcw,
-  Zap,
+  Search,
+  X,
+  ArrowUpRight,
 } from 'lucide-react';
 import { UserRecord } from '../../lib/referral-engine';
 import { AppConfig, formatAddress, getExplorerUrl } from '../../lib/solana';
+import { GROWTH_TIERS } from '../../lib/tiers';
 
 interface TeamMemberNode {
   id: number;
@@ -46,6 +46,16 @@ interface TeamPictureData {
   };
 }
 
+interface MemberRow {
+  id: number;
+  wallet: string;
+  line: 'L1' | 'L2' | 'L3';
+  lineShare: string;
+  activeLevels: number[];
+  joinTime: string;
+  sponsorId: number | null;
+}
+
 interface TotalTeamPictureProps {
   config: AppConfig;
   currentUser: UserRecord | null;
@@ -64,456 +74,1073 @@ interface TotalTeamPictureProps {
   onNavigateToSlots?: () => void;
 }
 
+const formatJoinDate = (iso?: string): string => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+};
+
+// Cohesive ascending 5-bar micro-signal matching Dashboard & Grow
+const TierBars: FC<{ activeLevels: number[]; showCount?: boolean }> = ({
+  activeLevels,
+  showCount = true,
+}) => {
+  const levels = Array.isArray(activeLevels) ? activeLevels : [];
+  const count = levels.filter((l) => l >= 1 && l <= 5).length;
+  const barHeights = ['h-[4px]', 'h-[6px]', 'h-[8px]', 'h-[10px]', 'h-[12px]'];
+  const unlockedNames = GROWTH_TIERS.filter((t) => levels.includes(t.level))
+    .map((t) => t.name)
+    .join(', ');
+
+  return (
+    <div
+      className="inline-flex items-end gap-1.5"
+      title={unlockedNames ? `Active tiers: ${unlockedNames}` : 'No tiers active'}
+    >
+      <div className="inline-flex items-end gap-[2px]" aria-hidden="true">
+        {GROWTH_TIERS.map((tier, idx) => (
+          <span
+            key={tier.level}
+            className={`w-[3px] rounded-[1px] ${barHeights[idx]} ${
+              levels.includes(tier.level) ? 'bg-[#F5A623]' : 'bg-[#232B3A]'
+            }`}
+          />
+        ))}
+      </div>
+      {showCount && (
+        <span className="font-mono text-[10px] leading-none tabular-nums text-[#7D8590]">
+          {count}/5
+        </span>
+      )}
+    </div>
+  );
+};
+
 export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
   config,
   currentUser,
   referrals,
   onPreviewMemberId,
-  onNavigateToSlots,
 }) => {
-  const [loading, setLoading] = useState<boolean>(false);
+  const [viewMode, setViewMode] = useState<'tree' | 'members'>('tree');
+  const [lineFilter, setLineFilter] = useState<'all' | 'L1' | 'L2' | 'L3'>('all');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
   const [teamData, setTeamData] = useState<TeamPictureData | null>(null);
   const [selectedMember, setSelectedMember] = useState<{
     id: number;
     wallet: string;
-    level: string;
-    slots: number;
+    line: string;
+    activeLevels: number[];
+    joinTime: string;
   } | null>(null);
   const [copiedWallet, setCopiedWallet] = useState<string | null>(null);
-  const [zoomLevel, setZoomLevel] = useState<number>(1);
 
-  const rootIdOrWallet = currentUser?.id ? String(currentUser.id) : (currentUser?.wallet || '1');
+  // Interactive chart-style tree viewport state (focal-point zoom + pan + pinch)
+  const MIN_ZOOM = 0.15;
+  const MAX_ZOOM = 6;
+  const [viewportTransform, setViewportTransform] = useState<{
+    x: number;
+    y: number;
+    scale: number;
+  }>({ x: 0, y: 0, scale: 1 });
+  const [isSmoothZoom, setIsSmoothZoom] = useState<boolean>(false);
+  const [isDragging, setIsDragging] = useState<boolean>(false);
+  const [hasFitted, setHasFitted] = useState<boolean>(false);
 
-  const loadTeamData = async () => {
-    try {
-      setLoading(true);
-      const res = await fetch(`/api/team/picture/${rootIdOrWallet}`);
-      const data = await res.json();
-      if (data && data.success) {
-        setTeamData(data);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const treeContentRef = useRef<HTMLDivElement | null>(null);
+  const transformRef = useRef<{ x: number; y: number; scale: number }>({ x: 0, y: 0, scale: 1 });
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const dragStartRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    captured: boolean;
+    moved: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef<boolean>(false);
+  const smoothTimerRef = useRef<number | null>(null);
+
+  const applyTransform = useCallback(
+    (next: { x: number; y: number; scale: number }, smooth = false) => {
+      transformRef.current = next;
+      if (smoothTimerRef.current !== null) {
+        window.clearTimeout(smoothTimerRef.current);
+        smoothTimerRef.current = null;
       }
-    } catch (e) {
-      console.warn('Could not load team picture data:', e);
+      if (smooth) {
+        setIsSmoothZoom(true);
+        smoothTimerRef.current = window.setTimeout(() => {
+          setIsSmoothZoom(false);
+          smoothTimerRef.current = null;
+        }, 200);
+      } else {
+        setIsSmoothZoom(false);
+      }
+      setViewportTransform(next);
+    },
+    []
+  );
+
+  const zoomAtClientPoint = useCallback(
+    (nextScaleRaw: number, clientX: number, clientY: number, smooth = false) => {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      const rect = vp.getBoundingClientRect();
+      const px = clientX - rect.left;
+      const py = clientY - rect.top;
+      const current = transformRef.current;
+      const nextScale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, nextScaleRaw));
+      if (Math.abs(nextScale - current.scale) < 0.0001) return;
+      const ratio = nextScale / current.scale;
+      applyTransform(
+        {
+          x: px - (px - current.x) * ratio,
+          y: py - (py - current.y) * ratio,
+          scale: nextScale,
+        },
+        smooth
+      );
+    },
+    [applyTransform]
+  );
+
+  const zoomFromCenter = useCallback(
+    (factor: number) => {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      const rect = vp.getBoundingClientRect();
+      zoomAtClientPoint(
+        transformRef.current.scale * factor,
+        rect.left + rect.width / 2,
+        rect.top + rect.height / 2,
+        true
+      );
+    },
+    [zoomAtClientPoint]
+  );
+
+  const fitTreeToView = useCallback(
+    (smooth = true) => {
+      const vp = viewportRef.current;
+      const content = treeContentRef.current;
+      if (!vp || !content) return;
+      const vw = vp.clientWidth;
+      const vh = vp.clientHeight;
+      const cw = content.offsetWidth;
+      const ch = content.offsetHeight;
+      if (!vw || !vh || !cw || !ch) return;
+
+      const padding = 48;
+      const fitScaleX = (vw - padding * 2) / cw;
+      const fitScaleY = (vh - padding * 2) / ch;
+      const scale = Math.min(1, Math.max(MIN_ZOOM, Math.min(fitScaleX, fitScaleY)));
+      const x = (vw - cw * scale) / 2;
+      const y = (vh - ch * scale) / 2;
+      applyTransform({ x, y, scale }, smooth);
+      setHasFitted(true);
+    },
+    [applyTransform]
+  );
+
+  const rootIdOrWallet = currentUser?.id ? String(currentUser.id) : currentUser?.wallet || '';
+
+  const loadTeamData = useCallback(async () => {
+    if (!rootIdOrWallet) {
+      setTeamData(null);
+      setSelectedMember(null);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/team/picture/${encodeURIComponent(rootIdOrWallet)}`);
+      const data = await res.json();
+      if (res.ok && data?.success) {
+        setTeamData(data);
+      } else {
+        setError(data?.error || 'Unable to load network data.');
+      }
+    } catch {
+      setError('Unable to reach server.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [rootIdOrWallet]);
 
   useEffect(() => {
+    setSelectedMember(null);
+    setHasFitted(false);
     loadTeamData();
-  }, [rootIdOrWallet]);
+  }, [loadTeamData]);
+
+  useEffect(() => {
+    return () => {
+      if (smoothTimerRef.current !== null) {
+        window.clearTimeout(smoothTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Non-passive wheel listener for smooth focal-point zoom & trackpad pinch
+  useEffect(() => {
+    if (viewMode !== 'tree') return;
+    const vp = viewportRef.current;
+    if (!vp) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      let deltaY = e.deltaY;
+      if (e.deltaMode === 1) deltaY *= 16;
+      else if (e.deltaMode === 2) deltaY *= vp.clientHeight;
+
+      const sensitivity = e.ctrlKey ? 0.01 : 0.002;
+      const clampedDelta = Math.max(-240, Math.min(240, deltaY));
+      const factor = Math.exp(-clampedDelta * sensitivity);
+      zoomAtClientPoint(transformRef.current.scale * factor, e.clientX, e.clientY, false);
+    };
+
+    vp.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      vp.removeEventListener('wheel', handleWheel);
+    };
+  }, [viewMode, zoomAtClientPoint]);
+
+  const handlePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointersRef.current.size === 1) {
+      dragStartRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        originX: transformRef.current.x,
+        originY: transformRef.current.y,
+        captured: false,
+        moved: false,
+      };
+    } else if (activePointersRef.current.size === 2) {
+      if (dragStartRef.current) dragStartRef.current.moved = true;
+      suppressClickRef.current = true;
+      setIsDragging(true);
+    }
+  }, []);
+
+  const handlePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const pointers = activePointersRef.current;
+      if (!pointers.has(e.pointerId)) return;
+
+      const prevPoint = pointers.get(e.pointerId)!;
+      const nextPoint = { x: e.clientX, y: e.clientY };
+
+      if (pointers.size === 2) {
+        const otherEntry = Array.from(pointers.entries()).find(([id]) => id !== e.pointerId);
+        if (!otherEntry) return;
+        const otherPoint = otherEntry[1];
+
+        const prevDist = Math.hypot(prevPoint.x - otherPoint.x, prevPoint.y - otherPoint.y);
+        const prevMidX = (prevPoint.x + otherPoint.x) / 2;
+        const prevMidY = (prevPoint.y + otherPoint.y) / 2;
+
+        const nextDist = Math.hypot(nextPoint.x - otherPoint.x, nextPoint.y - otherPoint.y);
+        const nextMidX = (nextPoint.x + otherPoint.x) / 2;
+        const nextMidY = (nextPoint.y + otherPoint.y) / 2;
+
+        pointers.set(e.pointerId, nextPoint);
+
+        const vp = viewportRef.current;
+        if (!vp || prevDist < 8 || nextDist < 8) return;
+
+        const rect = vp.getBoundingClientRect();
+        const current = transformRef.current;
+        const nextScale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, current.scale * (nextDist / prevDist)));
+        const effectiveRatio = nextScale / current.scale;
+
+        const localPrevMidX = prevMidX - rect.left;
+        const localPrevMidY = prevMidY - rect.top;
+        const localNextMidX = nextMidX - rect.left;
+        const localNextMidY = nextMidY - rect.top;
+
+        applyTransform(
+          {
+            x: localNextMidX - (localPrevMidX - current.x) * effectiveRatio,
+            y: localNextMidY - (localPrevMidY - current.y) * effectiveRatio,
+            scale: nextScale,
+          },
+          false
+        );
+        return;
+      }
+
+      pointers.set(e.pointerId, nextPoint);
+
+      const drag = dragStartRef.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+      if (!drag.moved && Math.hypot(dx, dy) > 5) {
+        drag.moved = true;
+        suppressClickRef.current = true;
+        setIsDragging(true);
+        if (!drag.captured && viewportRef.current) {
+          try {
+            viewportRef.current.setPointerCapture(e.pointerId);
+            drag.captured = true;
+          } catch {
+            // Ignore capture errors
+          }
+        }
+      }
+
+      if (drag.moved) {
+        applyTransform(
+          {
+            x: drag.originX + dx,
+            y: drag.originY + dy,
+            scale: transformRef.current.scale,
+          },
+          false
+        );
+      }
+    },
+    [applyTransform]
+  );
+
+  const handlePointerEnd = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const pointers = activePointersRef.current;
+    pointers.delete(e.pointerId);
+
+    const drag = dragStartRef.current;
+    if (drag && drag.captured && viewportRef.current) {
+      try {
+        viewportRef.current.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+    }
+
+    if (pointers.size === 1) {
+      const [remainingId, remainingPt] = Array.from(pointers.entries())[0];
+      dragStartRef.current = {
+        pointerId: remainingId,
+        startX: remainingPt.x,
+        startY: remainingPt.y,
+        originX: transformRef.current.x,
+        originY: transformRef.current.y,
+        captured: false,
+        moved: true,
+      };
+      return;
+    }
+
+    if (pointers.size === 0) {
+      dragStartRef.current = null;
+      setIsDragging(false);
+      if (suppressClickRef.current) {
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+      }
+    }
+  }, []);
+
+  const handleCanvasDoubleClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if ((e.target as HTMLElement).closest('button')) return;
+      const current = transformRef.current;
+      if (current.scale >= 2.2) {
+        fitTreeToView(true);
+      } else {
+        zoomAtClientPoint(current.scale * 1.65, e.clientX, e.clientY, true);
+      }
+    },
+    [fitTreeToView, zoomAtClientPoint]
+  );
+
+  const handleCanvasClickCapture = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (suppressClickRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, []);
 
   const copyAddress = async (wallet: string) => {
     try {
       await navigator.clipboard.writeText(wallet);
       setCopiedWallet(wallet);
-      setTimeout(() => setCopiedWallet(null), 2000);
-    } catch (e) {
-      console.warn('Copy failed', e);
+      setTimeout(() => setCopiedWallet(null), 1800);
+    } catch {
+      // Ignore clipboard errors
     }
   };
 
-  const directList = teamData?.directPartners || [];
-  const rootMember = teamData?.rootUser || {
-    id: currentUser?.id || 1,
-    wallet: currentUser?.wallet || 'GenesisRootWallet',
-    sponsorId: currentUser?.sponsorId || null,
-    joinTime: currentUser?.joinTime || new Date().toISOString(),
-    activeLevels: currentUser?.activeLevels || [1],
-    maxActiveSlot: Math.max(...(currentUser?.activeLevels || [1])),
-    totalTeamCount: referrals.totalNetworkCount,
-    directPartnersCount: referrals.l1Count,
-  };
+  // Real metrics (never fabricated)
+  const totalCount = teamData?.metrics.totalTeamCount ?? referrals.totalNetworkCount;
+  const directCount = teamData?.metrics.directCount ?? referrals.l1Count;
+  const secondGenCount = teamData?.metrics.secondGenCount ?? referrals.l2Count;
+  const thirdGenCount = teamData?.metrics.thirdGenCount ?? referrals.l3Count;
 
-  // 3 Direct Branches
-  const b1 = directList[0] || null;
-  const b2 = directList[1] || null;
-  const b3 = directList[2] || null;
+  const rootUser =
+    teamData?.rootUser ??
+    (currentUser
+      ? {
+          id: currentUser.id || 0,
+          wallet: currentUser.wallet,
+          sponsorId: currentUser.sponsorId ?? null,
+          joinTime: currentUser.joinTime || '',
+          activeLevels: currentUser.activeLevels || [],
+          maxActiveSlot: currentUser.activeLevels?.length ? Math.max(...currentUser.activeLevels) : 0,
+          totalTeamCount: referrals.totalNetworkCount,
+          directPartnersCount: referrals.l1Count,
+        }
+      : null);
+
+  const directPartners = teamData?.directPartners ?? [];
+
+  const allRows = useMemo<MemberRow[]>(() => {
+    const seen = new Set<number>();
+    const rows: MemberRow[] = [];
+
+    const pushList = (list: UserRecord[] | undefined, line: 'L1' | 'L2' | 'L3', share: string) => {
+      if (!Array.isArray(list)) return;
+      for (const m of list) {
+        if (!m || typeof m.id !== 'number' || !m.wallet || seen.has(m.id)) continue;
+        seen.add(m.id);
+        rows.push({
+          id: m.id,
+          wallet: m.wallet,
+          line,
+          lineShare: share,
+          activeLevels: Array.isArray(m.activeLevels) ? m.activeLevels : [],
+          joinTime: m.joinTime || '',
+          sponsorId: m.sponsorId ?? null,
+        });
+      }
+    };
+
+    pushList(referrals.tree?.l1, 'L1', '50%');
+    pushList(referrals.tree?.l2, 'L2', '30%');
+    pushList(referrals.tree?.l3, 'L3', '5%');
+
+    for (const d of directPartners) {
+      if (!seen.has(d.id)) {
+        seen.add(d.id);
+        rows.push({
+          id: d.id,
+          wallet: d.wallet,
+          line: 'L1',
+          lineShare: '50%',
+          activeLevels: Array.isArray(d.activeLevels) ? d.activeLevels : [],
+          joinTime: d.joinTime || '',
+          sponsorId: d.sponsorId ?? null,
+        });
+      }
+      if (Array.isArray(d.subDownlines)) {
+        for (const sub of d.subDownlines) {
+          if (!seen.has(sub.id)) {
+            seen.add(sub.id);
+            rows.push({
+              id: sub.id,
+              wallet: sub.wallet,
+              line: 'L2',
+              lineShare: '30%',
+              activeLevels: Array.isArray(sub.activeLevels) ? sub.activeLevels : [],
+              joinTime: sub.joinTime || '',
+              sponsorId: sub.sponsorId ?? null,
+            });
+          }
+        }
+      }
+    }
+
+    return rows.sort((a, b) => a.id - b.id);
+  }, [referrals.tree, directPartners]);
+
+  const filteredRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return allRows.filter((row) => {
+      if (lineFilter !== 'all' && row.line !== lineFilter) return false;
+      if (!q) return true;
+      return String(row.id).includes(q) || row.wallet.toLowerCase().includes(q);
+    });
+  }, [allRows, lineFilter, searchQuery]);
+
+  useEffect(() => {
+    if (viewMode !== 'tree' || !rootUser) return;
+    if (loading && !teamData) return;
+    const raf = window.requestAnimationFrame(() => {
+      fitTreeToView(false);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [viewMode, rootUser?.id, teamData, loading, fitTreeToView]);
+
+  const isInitialLoad = loading && !teamData;
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto py-2 animate-fadeIn">
-      {/* Top Header Controls */}
-      <div className="flex items-center justify-between p-5 rounded-2xl bg-[#11161E] border border-[#1E2533] shadow-2xl">
-        <div className="flex items-center space-x-3">
-          <div className="w-10 h-10 rounded-xl bg-[#F5A623]/15 text-[#F5A623] border border-[#F5A623]/30 flex items-center justify-center font-bold">
-            <Users className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="text-xl font-black text-white tracking-tight">
-              Partners &amp; Team Architecture
+    <div className="py-2 sm:py-3">
+      {/* SINGLE ARCHITECTURAL HAIRLINE CANVAS */}
+      <section className="rounded-2xl bg-[#0F131A] border border-[#1E2533] overflow-hidden">
+        {/* Band 1: Unified Header */}
+        <header className="px-5 sm:px-8 py-5 border-b border-[#1E2533] flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1 min-w-0">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white leading-none">
+              Community
             </h1>
-            <span className="text-xs font-mono text-[#8B949E]">
-              1 Leader → 3 Directs (50%) → 9 Downlines (30%)
-            </span>
-          </div>
-        </div>
-
-        <button
-          onClick={loadTeamData}
-          disabled={loading}
-          className="p-2.5 rounded-xl bg-[#171D27] hover:bg-[#1E2533] text-white border border-[#232B3B] transition-colors cursor-pointer flex items-center justify-center shadow-sm"
-          title="Refresh Tree"
-        >
-          <RefreshCw className={`w-4 h-4 text-[#F5A623] ${loading ? 'animate-spin' : ''}`} />
-        </button>
-      </div>
-
-      {/* 4 Clean Metric Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-5 rounded-2xl bg-[#11161E] border border-[#1E2533] shadow-2xl">
-          <div className="text-xs text-[#8B949E] mb-1 font-mono">Total Team</div>
-          <div className="text-2xl sm:text-3xl font-black text-white font-mono">
-            {referrals.totalNetworkCount}
-          </div>
-        </div>
-
-        <div className="p-5 rounded-2xl bg-[#11161E] border border-[#1E2533] shadow-2xl">
-          <div className="text-xs text-[#8B949E] mb-1 font-mono">Line 1 (50%)</div>
-          <div className="text-2xl sm:text-3xl font-black text-emerald-400 font-mono">
-            {referrals.l1Count}
-          </div>
-        </div>
-
-        <div className="p-5 rounded-2xl bg-[#11161E] border border-[#1E2533] shadow-2xl">
-          <div className="text-xs text-[#8B949E] mb-1 font-mono">Line 2 (30%)</div>
-          <div className="text-2xl sm:text-3xl font-black text-[#F5A623] font-mono">
-            {referrals.l2Count}
-          </div>
-        </div>
-
-        <div className="p-5 rounded-2xl bg-[#11161E] border border-[#1E2533] shadow-2xl">
-          <div className="text-xs text-[#8B949E] mb-1 font-mono">Line 3 (5%)</div>
-          <div className="text-2xl sm:text-3xl font-black text-cyan-400 font-mono">
-            {referrals.l3Count}
-          </div>
-        </div>
-      </div>
-
-      {/* ── UNIFIED CONNECTED VECTOR TREE CANVAS (100% LINKED, NEVER DISCONNECTED) ── */}
-      <div className="rounded-2xl bg-[#0B0E11] border border-[#1E2533] shadow-2xl overflow-hidden relative">
-        {/* Canvas Toolbar */}
-        <div className="bg-[#11161E] border-b border-[#1E2533] px-6 py-3 flex items-center justify-between">
-          <div className="flex items-center space-x-2">
-            <span className="font-mono text-xs font-bold text-white">Connected Architecture</span>
-            <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/15 px-2 py-0.5 rounded-full border border-emerald-500/30">
-              Live Network
-            </span>
+            <div className="text-xs text-[#7D8590] font-mono tabular-nums whitespace-nowrap">
+              {rootUser ? `ID ${rootUser.id}` : '—'}
+              <span aria-hidden="true" className="mx-2 text-[#364152]">/</span>
+              <span>
+                {allRows.length} member{allRows.length === 1 ? '' : 's'}
+              </span>
+            </div>
           </div>
 
-          {/* Zoom Controls */}
-          <div className="flex items-center space-x-1.5 px-1.5 py-1 rounded-lg bg-[#171D27] border border-[#232B3B]">
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="inline-flex items-center gap-0.5 p-1 rounded-lg bg-[#0B0E11] border border-[#1E2533]">
+              <button
+                type="button"
+                onClick={() => setViewMode('tree')}
+                className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60 ${
+                  viewMode === 'tree'
+                    ? 'bg-[#171D28] text-white'
+                    : 'text-[#7D8590] hover:text-white'
+                }`}
+              >
+                Tree
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('members')}
+                className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60 ${
+                  viewMode === 'members'
+                    ? 'bg-[#171D28] text-white'
+                    : 'text-[#7D8590] hover:text-white'
+                }`}
+              >
+                Members
+              </button>
+            </div>
+
             <button
-              onClick={() => setZoomLevel((z) => Math.max(0.6, z - 0.1))}
-              className="p-1 text-[#8B949E] hover:text-white rounded-lg cursor-pointer"
-              title="Zoom Out"
+              type="button"
+              onClick={loadTeamData}
+              disabled={loading}
+              aria-label="Refresh community"
+              className="w-9 h-9 rounded-lg bg-[#0B0E11] border border-[#1E2533] text-[#7D8590] hover:text-white hover:border-[#364152] inline-flex items-center justify-center transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60"
             >
-              <ZoomOut className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={() => setZoomLevel(1)}
-              className="px-1 text-[10px] font-mono text-[#8B949E] hover:text-white cursor-pointer"
-              title="Reset Zoom"
-            >
-              {Math.round(zoomLevel * 100)}%
-            </button>
-            <button
-              onClick={() => setZoomLevel((z) => Math.min(1.4, z + 0.1))}
-              className="p-1 text-[#8B949E] hover:text-white rounded-lg cursor-pointer"
-              title="Zoom In"
-            >
-              <ZoomIn className="w-3.5 h-3.5" />
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#F5A623]' : ''}`} />
             </button>
           </div>
-        </div>
+        </header>
 
-        {/* Tree Container: Fits on Mobile & Pans Cleanly */}
-        <div className="p-4 sm:p-8 flex flex-col items-center justify-center relative bg-[radial-gradient(#1E2533_1px,transparent_1px)] [background-size:24px_24px] overflow-x-auto min-h-[440px]">
+        {/* Inline Error Strip */}
+        {error && (
           <div
-            className="w-full flex justify-center transition-transform duration-150 ease-out origin-center"
-            style={{ transform: `scale(${zoomLevel})` }}
+            role="alert"
+            className="px-5 sm:px-8 py-3 bg-[#1F1417] border-b border-[#3D2229] flex items-center justify-between gap-3 text-xs text-rose-300"
           >
-            {/* SVG Tree: Fully self-contained coordinates. Nodes and lines are mathematically locked. */}
-            <svg
-              viewBox="0 0 900 440"
-              className="w-full max-w-4xl h-auto select-none"
-              style={{ minWidth: '320px' }}
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={loadTeamData}
+              className="text-white font-semibold hover:text-[#F5A623] transition-colors cursor-pointer shrink-0"
             >
-              <defs>
-                {/* Gradients */}
-                <linearGradient id="rootGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#F5A623" />
-                  <stop offset="100%" stopColor="#C87A04" />
-                </linearGradient>
+              Retry
+            </button>
+          </div>
+        )}
 
-                <linearGradient id="dirGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#10B981" />
-                  <stop offset="100%" stopColor="#047857" />
-                </linearGradient>
+        {/* Band 2: Clean 4-Column Typographic KPI Strip (60-30-10 Obsidian & Gold) */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 divide-x divide-y lg:divide-y-0 divide-[#1E2533] border-b border-[#1E2533] bg-[#0D1117]/60">
+          <div className="px-5 sm:px-8 py-4 sm:py-5">
+            <div className="text-[11px] font-medium text-[#7D8590]">Total</div>
+            <div className="mt-1.5 text-2xl font-mono tabular-nums font-semibold text-white leading-none">
+              {isInitialLoad ? '—' : totalCount.toLocaleString()}
+            </div>
+          </div>
 
-                <linearGradient id="downGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#06B6D4" />
-                  <stop offset="100%" stopColor="#0E7490" />
-                </linearGradient>
+          <div className="px-5 sm:px-8 py-4 sm:py-5">
+            <div className="text-[11px] font-medium text-[#7D8590]">Direct / 50%</div>
+            <div className="mt-1.5 text-2xl font-mono tabular-nums font-semibold text-[#F5A623] leading-none">
+              {isInitialLoad ? '—' : directCount.toLocaleString()}
+            </div>
+          </div>
 
-                <linearGradient id="emptyGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#171D27" />
-                  <stop offset="100%" stopColor="#0B0E11" />
-                </linearGradient>
+          <div className="px-5 sm:px-8 py-4 sm:py-5">
+            <div className="text-[11px] font-medium text-[#7D8590]">2nd Line / 30%</div>
+            <div className="mt-1.5 text-2xl font-mono tabular-nums font-semibold text-[#E6C07B] leading-none">
+              {isInitialLoad ? '—' : secondGenCount.toLocaleString()}
+            </div>
+          </div>
 
-                {/* Glow Filter */}
-                <filter id="goldGlow" x="-20%" y="-20%" width="140%" height="140%">
-                  <feGaussianBlur stdDeviation="6" result="blur" />
-                  <feComposite in="SourceGraphic" in2="blur" operator="over" />
-                </filter>
-              </defs>
-
-              {/* ════ LEVEL 0 -> LEVEL 1 CONNECTING LINES (LEADER -> 3 DIRECTS) ════ */}
-              <line x1="450" y1="95" x2="450" y2="130" stroke="#F5A623" strokeWidth="3" strokeLinecap="round" />
-              <line x1="160" y1="130" x2="740" y2="130" stroke="#F5A623" strokeWidth="3" strokeLinecap="round" />
-              <line x1="160" y1="130" x2="160" y2="162" stroke="#10B981" strokeWidth="3" strokeLinecap="round" />
-              <line x1="450" y1="130" x2="450" y2="162" stroke="#10B981" strokeWidth="3" strokeLinecap="round" />
-              <line x1="740" y1="130" x2="740" y2="162" stroke="#10B981" strokeWidth="3" strokeLinecap="round" />
-
-              {/* ════ LEVEL 1 -> LEVEL 2 CONNECTING LINES (3 DIRECTS -> 9 DOWNLINES) ════ */}
-              {/* Branch 1 Droplines */}
-              <line x1="160" y1="228" x2="160" y2="265" stroke="#10B981" strokeWidth="2.5" strokeLinecap="round" />
-              <line x1="80" y1="265" x2="240" y2="265" stroke="#06B6D4" strokeWidth="2.5" strokeLinecap="round" />
-              <line x1="80" y1="265" x2="80" y2="318" stroke="#06B6D4" strokeWidth="2.5" strokeLinecap="round" />
-              <line x1="160" y1="265" x2="160" y2="318" stroke="#06B6D4" strokeWidth="2.5" strokeLinecap="round" />
-              <line x1="240" y1="265" x2="240" y2="318" stroke="#06B6D4" strokeWidth="2.5" strokeLinecap="round" />
-
-              {/* Branch 2 Droplines */}
-              <line x1="450" y1="228" x2="450" y2="265" stroke="#10B981" strokeWidth="2.5" strokeLinecap="round" />
-              <line x1="370" y1="265" x2="530" y2="265" stroke="#06B6D4" strokeWidth="2.5" strokeLinecap="round" />
-              <line x1="370" y1="265" x2="370" y2="318" stroke="#06B6D4" strokeWidth="2.5" strokeLinecap="round" />
-              <line x1="450" y1="265" x2="450" y2="318" stroke="#06B6D4" strokeWidth="2.5" strokeLinecap="round" />
-              <line x1="530" y1="265" x2="530" y2="318" stroke="#06B6D4" strokeWidth="2.5" strokeLinecap="round" />
-
-              {/* Branch 3 Droplines */}
-              <line x1="740" y1="228" x2="740" y2="265" stroke="#10B981" strokeWidth="2.5" strokeLinecap="round" />
-              <line x1="660" y1="265" x2="820" y2="265" stroke="#06B6D4" strokeWidth="2.5" strokeLinecap="round" />
-              <line x1="660" y1="265" x2="660" y2="318" stroke="#06B6D4" strokeWidth="2.5" strokeLinecap="round" />
-              <line x1="740" y1="265" x2="740" y2="318" stroke="#06B6D4" strokeWidth="2.5" strokeLinecap="round" />
-              <line x1="820" y1="265" x2="820" y2="318" stroke="#06B6D4" strokeWidth="2.5" strokeLinecap="round" />
-
-              {/* ════ LEVEL 0: ROOT LEADER NODE (cx: 450, cy: 55) ════ */}
-              <g
-                className="cursor-pointer"
-                onClick={() =>
-                  setSelectedMember({
-                    id: rootMember.id,
-                    wallet: rootMember.wallet,
-                    level: 'Leader',
-                    slots: rootMember.maxActiveSlot,
-                  })
-                }
-              >
-                <circle cx="450" cy="55" r="40" fill="url(#rootGrad)" stroke="#F5A623" strokeWidth="3" filter="url(#goldGlow)" />
-                <text x="450" y="52" fill="#0B0E11" fontSize="13" fontWeight="900" textAnchor="middle" fontFamily="monospace">
-                  YOU
-                </text>
-                <text x="450" y="68" fill="#171D27" fontSize="11" fontWeight="800" textAnchor="middle" fontFamily="monospace">
-                  ID #{rootMember.id}
-                </text>
-              </g>
-
-              {/* ════ LEVEL 1: 3 DIRECT PARTNER NODES (cy: 195) ════ */}
-              {/* Direct 1 (cx: 160) */}
-              <g
-                className="cursor-pointer"
-                onClick={() =>
-                  b1 &&
-                  setSelectedMember({
-                    id: b1.id,
-                    wallet: b1.wallet,
-                    level: 'Line 1 (50%)',
-                    slots: b1.maxActiveSlot,
-                  })
-                }
-              >
-                <circle
-                  cx="160"
-                  cy="195"
-                  r="32"
-                  fill={b1 ? 'url(#dirGrad)' : 'url(#emptyGrad)'}
-                  stroke={b1 ? '#34D399' : '#1E293B'}
-                  strokeWidth="2.5"
-                  strokeDasharray={b1 ? 'none' : '4 3'}
-                />
-                <text x="160" y="193" fill="#FFFFFF" fontSize="11" fontWeight="800" textAnchor="middle" fontFamily="monospace">
-                  {b1 ? `ID #${b1.id}` : '#1'}
-                </text>
-                <text x="160" y="207" fill={b1 ? '#A7F3D0' : '#64748B'} fontSize="9" fontWeight="700" textAnchor="middle" fontFamily="monospace">
-                  {b1 ? 'DIRECT' : 'OPEN'}
-                </text>
-              </g>
-
-              {/* Direct 2 (cx: 450) */}
-              <g
-                className="cursor-pointer"
-                onClick={() =>
-                  b2 &&
-                  setSelectedMember({
-                    id: b2.id,
-                    wallet: b2.wallet,
-                    level: 'Line 1 (50%)',
-                    slots: b2.maxActiveSlot,
-                  })
-                }
-              >
-                <circle
-                  cx="450"
-                  cy="195"
-                  r="32"
-                  fill={b2 ? 'url(#dirGrad)' : 'url(#emptyGrad)'}
-                  stroke={b2 ? '#34D399' : '#1E293B'}
-                  strokeWidth="2.5"
-                  strokeDasharray={b2 ? 'none' : '4 3'}
-                />
-                <text x="450" y="193" fill="#FFFFFF" fontSize="11" fontWeight="800" textAnchor="middle" fontFamily="monospace">
-                  {b2 ? `ID #${b2.id}` : '#2'}
-                </text>
-                <text x="450" y="207" fill={b2 ? '#A7F3D0' : '#64748B'} fontSize="9" fontWeight="700" textAnchor="middle" fontFamily="monospace">
-                  {b2 ? 'DIRECT' : 'OPEN'}
-                </text>
-              </g>
-
-              {/* Direct 3 (cx: 740) */}
-              <g
-                className="cursor-pointer"
-                onClick={() =>
-                  b3 &&
-                  setSelectedMember({
-                    id: b3.id,
-                    wallet: b3.wallet,
-                    level: 'Line 1 (50%)',
-                    slots: b3.maxActiveSlot,
-                  })
-                }
-              >
-                <circle
-                  cx="740"
-                  cy="195"
-                  r="32"
-                  fill={b3 ? 'url(#dirGrad)' : 'url(#emptyGrad)'}
-                  stroke={b3 ? '#34D399' : '#1E293B'}
-                  strokeWidth="2.5"
-                  strokeDasharray={b3 ? 'none' : '4 3'}
-                />
-                <text x="740" y="193" fill="#FFFFFF" fontSize="11" fontWeight="800" textAnchor="middle" fontFamily="monospace">
-                  {b3 ? `ID #${b3.id}` : '#3'}
-                </text>
-                <text x="740" y="207" fill={b3 ? '#A7F3D0' : '#64748B'} fontSize="9" fontWeight="700" textAnchor="middle" fontFamily="monospace">
-                  {b3 ? 'DIRECT' : 'OPEN'}
-                </text>
-              </g>
-
-              {/* ════ LEVEL 2: 9 DOWNLINE NODES (cy: 340) ════ */}
-              {[
-                { x: 80, parent: b1, idx: 0 },
-                { x: 160, parent: b1, idx: 1 },
-                { x: 240, parent: b1, idx: 2 },
-                { x: 370, parent: b2, idx: 0 },
-                { x: 450, parent: b2, idx: 1 },
-                { x: 530, parent: b2, idx: 2 },
-                { x: 660, parent: b3, idx: 0 },
-                { x: 740, parent: b3, idx: 1 },
-                { x: 820, parent: b3, idx: 2 },
-              ].map((pos, dIdx) => {
-                const sub = pos.parent?.subDownlines?.[pos.idx] || null;
-
-                return (
-                  <g
-                    key={dIdx}
-                    className="cursor-pointer"
-                    onClick={() =>
-                      sub &&
-                      setSelectedMember({
-                        id: sub.id,
-                        wallet: sub.wallet,
-                        level: 'Line 2 (30%)',
-                        slots: sub.maxActiveSlot || 1,
-                      })
-                    }
-                  >
-                    <circle
-                      cx={pos.x}
-                      cy="340"
-                      r="22"
-                      fill={sub ? 'url(#downGrad)' : 'url(#emptyGrad)'}
-                      stroke={sub ? '#22D3EE' : '#1E293B'}
-                      strokeWidth="2"
-                      strokeDasharray={sub ? 'none' : '3 2'}
-                    />
-                    <text x={pos.x} y="344" fill={sub ? '#FFFFFF' : '#64748B'} fontSize="9" fontWeight="700" textAnchor="middle" fontFamily="monospace">
-                      {sub ? `#${sub.id}` : `L2`}
-                    </text>
-                  </g>
-                );
-              })}
-            </svg>
+          <div className="px-5 sm:px-8 py-4 sm:py-5">
+            <div className="text-[11px] font-medium text-[#7D8590]">3rd Line / 5%</div>
+            <div className="mt-1.5 text-2xl font-mono tabular-nums font-semibold text-[#C9D1D9] leading-none">
+              {isInitialLoad ? '—' : thirdGenCount.toLocaleString()}
+            </div>
           </div>
         </div>
 
-        {/* Selected Member Detail Drawer */}
-        {selectedMember && (
-          <div className="mx-6 mb-6 p-4 rounded-xl bg-[#11161E] border border-[#1E2533] shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-fadeIn">
-            <div className="flex items-center space-x-3">
-              <div className="w-10 h-10 rounded-xl bg-[#F5A623]/15 text-[#F5A623] border border-[#F5A623]/30 flex items-center justify-center font-mono font-bold text-xs">
-                #{selectedMember.id}
-              </div>
-              <div className="space-y-0.5">
-                <div className="flex items-center space-x-2">
-                  <span className="text-xs font-bold text-white">
-                    Member #{selectedMember.id}
-                  </span>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                    {selectedMember.level}
-                  </span>
-                </div>
-                <div className="flex items-center space-x-1.5 text-xs font-mono text-[#8B949E]">
-                  <span>{formatAddress(selectedMember.wallet)}</span>
-                  <button
-                    onClick={() => copyAddress(selectedMember.wallet)}
-                    className="hover:text-white cursor-pointer"
-                  >
-                    {copiedWallet === selectedMember.wallet ? (
-                      <Check className="w-3 h-3 text-emerald-400" />
-                    ) : (
-                      <Copy className="w-3 h-3" />
-                    )}
-                  </button>
-                  <a
-                    href={getExplorerUrl(selectedMember.wallet, 'address', 'mainnet-beta')}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="hover:text-[#F5A623] transition-colors"
-                  >
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                </div>
+        {/* ══════════════════════════════════════════════════════════════════
+            VIEW 1: INTERACTIVE NETWORK TREE (Chart-Style Zoom & Pan)
+           ══════════════════════════════════════════════════════════════════ */}
+        {viewMode === 'tree' && (
+          <div>
+            {/* Minimal Zoom Controls Toolbar */}
+            <div className="px-5 sm:px-8 py-2.5 border-b border-[#1E2533] flex items-center justify-between gap-3 bg-[#0F131A]">
+              <span className="text-[11px] text-[#6E7681]">
+                Scroll or pinch to zoom, drag to pan
+              </span>
+
+              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0B0E11] border border-[#1E2533]">
+                <button
+                  type="button"
+                  onClick={() => zoomFromCenter(1 / 1.35)}
+                  disabled={viewportTransform.scale <= MIN_ZOOM + 0.001}
+                  aria-label="Zoom out"
+                  className="p-1.5 rounded-md text-[#7D8590] hover:text-white hover:bg-[#171D28] disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fitTreeToView(true)}
+                  aria-label="Fit tree to view"
+                  className="px-2 py-1 rounded-md text-[11px] font-mono tabular-nums text-[#8B949E] hover:text-white hover:bg-[#171D28] min-w-[46px] text-center transition-colors cursor-pointer"
+                >
+                  {Math.round(viewportTransform.scale * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => zoomFromCenter(1.35)}
+                  disabled={viewportTransform.scale >= MAX_ZOOM - 0.001}
+                  aria-label="Zoom in"
+                  className="p-1.5 rounded-md text-[#7D8590] hover:text-white hover:bg-[#171D28] disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fitTreeToView(true)}
+                  aria-label="Reset view"
+                  className="p-1.5 rounded-md text-[#7D8590] hover:text-[#F5A623] hover:bg-[#171D28] transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
               </div>
             </div>
 
-            <div className="flex items-center space-x-2">
-              {onPreviewMemberId && (
-                <button
-                  onClick={() => onPreviewMemberId(selectedMember.id)}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#F5A623] hover:bg-[#e59917] text-[#0B0E11] font-bold text-xs cursor-pointer transition-colors shadow-sm"
+            {/* Interactive Canvas (subtle architectural hairline grid — zero dots) */}
+            <div
+              ref={viewportRef}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerEnd}
+              onPointerCancel={handlePointerEnd}
+              onPointerLeave={(e) => {
+                if (e.pointerType === 'mouse' && activePointersRef.current.has(e.pointerId)) {
+                  if (!dragStartRef.current?.captured) {
+                    handlePointerEnd(e);
+                  }
+                }
+              }}
+              onDoubleClick={handleCanvasDoubleClick}
+              onClickCapture={handleCanvasClickCapture}
+              className={`relative bg-[#0B0E11] bg-[linear-gradient(to_right,#151B25_1px,transparent_1px),linear-gradient(to_bottom,#151B25_1px,transparent_1px)] bg-[size:48px_48px] overflow-hidden h-[460px] sm:h-[520px] select-none touch-none ${
+                isDragging ? 'cursor-grabbing' : 'cursor-grab'
+              }`}
+            >
+              {loading && !teamData ? (
+                <div className="w-full h-full flex items-center justify-center gap-2 text-xs font-mono text-[#7D8590]">
+                  <RefreshCw className="w-4 h-4 animate-spin text-[#F5A623]" />
+                  <span>Loading network</span>
+                </div>
+              ) : !rootUser ? (
+                <div className="w-full h-full flex items-center justify-center px-6 text-center text-sm text-[#7D8590]">
+                  Connect your wallet to view your tree.
+                </div>
+              ) : (
+                <div
+                  ref={treeContentRef}
+                  className={`absolute top-0 left-0 w-max flex flex-col items-center will-change-transform ${
+                    isSmoothZoom ? 'transition-transform duration-200 ease-out' : ''
+                  } ${hasFitted ? 'opacity-100' : 'opacity-0'}`}
+                  style={{
+                    transformOrigin: '0 0',
+                    transform: `translate3d(${viewportTransform.x}px, ${viewportTransform.y}px, 0) scale(${viewportTransform.scale})`,
+                  }}
                 >
-                  Inspect Matrix
-                </button>
+                  {/* Root Node */}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedMember({
+                        id: rootUser.id,
+                        wallet: rootUser.wallet,
+                        line: 'Root',
+                        activeLevels: rootUser.activeLevels || [],
+                        joinTime: rootUser.joinTime || '',
+                      })
+                    }
+                    className={`px-5 py-3.5 rounded-xl bg-[#15181E] border transition-colors text-left min-w-[196px] cursor-pointer ${
+                      selectedMember?.id === rootUser.id
+                        ? 'border-[#F5A623]'
+                        : 'border-[#F5A623]/45 hover:border-[#F5A623]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-4">
+                      <span className="font-mono text-sm font-bold text-white tabular-nums">
+                        ID {rootUser.id}
+                      </span>
+                      <span className="text-[11px] font-medium text-[#F5A623]">Root</span>
+                    </div>
+                    <div className="mt-1 text-xs font-mono text-[#7D8590]">
+                      {formatAddress(rootUser.wallet)}
+                    </div>
+                    <div className="mt-3 pt-2.5 border-t border-[#232A38] flex items-center justify-between gap-3">
+                      <TierBars activeLevels={rootUser.activeLevels || []} showCount />
+                    </div>
+                  </button>
+
+                  {/* Direct Branches */}
+                  {directPartners.length > 0 ? (
+                    <>
+                      <div aria-hidden="true" className="w-px h-8 bg-[#283142]" />
+
+                      <div className="flex items-start justify-center gap-7 relative">
+                        {directPartners.length > 1 && (
+                          <div
+                            aria-hidden="true"
+                            className="absolute top-0 left-[94px] right-[94px] h-px bg-[#283142]"
+                          />
+                        )}
+
+                        {directPartners.map((partner) => {
+                          const subs = Array.isArray(partner.subDownlines) ? partner.subDownlines : [];
+                          return (
+                            <div key={partner.id} className="flex flex-col items-center relative">
+                              {directPartners.length > 1 && (
+                                <div aria-hidden="true" className="w-px h-6 bg-[#283142]" />
+                              )}
+
+                              {/* L1 Node */}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSelectedMember({
+                                    id: partner.id,
+                                    wallet: partner.wallet,
+                                    line: 'Direct / 50%',
+                                    activeLevels: partner.activeLevels || [],
+                                    joinTime: partner.joinTime || '',
+                                  })
+                                }
+                                className={`px-4 py-3 rounded-xl bg-[#12161F] border transition-colors text-left min-w-[180px] cursor-pointer ${
+                                  selectedMember?.id === partner.id
+                                    ? 'border-[#F5A623]'
+                                    : 'border-[#252E3F] hover:border-[#F5A623]/60'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-3">
+                                  <span className="font-mono text-sm font-semibold text-white tabular-nums">
+                                    ID {partner.id}
+                                  </span>
+                                  <span className="text-[11px] font-medium text-[#E6C07B]">L1</span>
+                                </div>
+                                <div className="mt-1 text-[11px] font-mono text-[#7D8590]">
+                                  {formatAddress(partner.wallet)}
+                                </div>
+                                <div className="mt-2.5 pt-2 border-t border-[#1E2533]">
+                                  <TierBars activeLevels={partner.activeLevels || []} showCount />
+                                </div>
+                              </button>
+
+                              {/* L2 Sub-downlines */}
+                              {subs.length > 0 && (
+                                <>
+                                  <div aria-hidden="true" className="w-px h-7 bg-[#283142]" />
+                                  <div className="flex items-start justify-center gap-4 relative">
+                                    {subs.length > 1 && (
+                                      <div
+                                        aria-hidden="true"
+                                        className="absolute top-0 left-[80px] right-[80px] h-px bg-[#283142]"
+                                      />
+                                    )}
+                                    {subs.map((sub) => (
+                                      <div key={sub.id} className="flex flex-col items-center">
+                                        {subs.length > 1 && (
+                                          <div aria-hidden="true" className="w-px h-5 bg-[#283142]" />
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setSelectedMember({
+                                              id: sub.id,
+                                              wallet: sub.wallet,
+                                              line: '2nd Line / 30%',
+                                              activeLevels: sub.activeLevels || [],
+                                              joinTime: sub.joinTime || '',
+                                            })
+                                          }
+                                          className={`px-4 py-2.5 rounded-xl bg-[#0F131A] border transition-colors text-left min-w-[160px] cursor-pointer ${
+                                            selectedMember?.id === sub.id
+                                              ? 'border-[#F5A623]'
+                                              : 'border-[#1E2533] hover:border-[#F5A623]/45'
+                                          }`}
+                                        >
+                                          <div className="flex items-center justify-between gap-3">
+                                            <span className="font-mono text-xs font-semibold text-white tabular-nums">
+                                              ID {sub.id}
+                                            </span>
+                                            <span className="text-[11px] font-medium text-[#7D8590]">L2</span>
+                                          </div>
+                                          <div className="mt-1 text-[11px] font-mono text-[#6E7681]">
+                                            {formatAddress(sub.wallet)}
+                                          </div>
+                                          <div className="mt-2 pt-2 border-t border-[#1A202D]">
+                                            <TierBars activeLevels={sub.activeLevels || []} showCount />
+                                          </div>
+                                        </button>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  ) : (
+                    <p className="mt-8 text-xs text-[#6E7681]">No direct referrals yet.</p>
+                  )}
+                </div>
               )}
-              <button
-                onClick={() => setSelectedMember(null)}
-                className="px-3 py-1.5 rounded-lg bg-[#171D27] hover:bg-[#1E2533] text-white text-xs font-mono cursor-pointer border border-[#232B3B]"
-              >
-                ✕
-              </button>
+            </div>
+
+            {/* Selected Member Hairline Inspector Bar */}
+            {selectedMember && (
+              <div className="px-5 sm:px-8 py-3.5 border-t border-[#1E2533] bg-[#131822] flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                  <span className="font-mono font-bold text-white tabular-nums">
+                    ID {selectedMember.id}
+                  </span>
+                  <span aria-hidden="true" className="text-[#364152]">/</span>
+                  <span className="text-[#F5A623] font-medium">{selectedMember.line}</span>
+                  <span aria-hidden="true" className="text-[#364152]">/</span>
+                  <div className="inline-flex items-center gap-1.5 font-mono text-[#8B949E]">
+                    <span>{formatAddress(selectedMember.wallet)}</span>
+                    <button
+                      type="button"
+                      onClick={() => copyAddress(selectedMember.wallet)}
+                      aria-label="Copy wallet"
+                      className="hover:text-white transition-colors cursor-pointer"
+                    >
+                      {copiedWallet === selectedMember.wallet ? (
+                        <Check className="w-3.5 h-3.5 text-[#F5A623]" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                    <a
+                      href={getExplorerUrl(selectedMember.wallet, 'address', config.network)}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label="View on Explorer"
+                      className="hover:text-[#F5A623] transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                  {selectedMember.joinTime && (
+                    <>
+                      <span aria-hidden="true" className="text-[#364152] hidden sm:inline">/</span>
+                      <span className="text-[#7D8590] hidden sm:inline">
+                        {formatJoinDate(selectedMember.joinTime)}
+                      </span>
+                    </>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {onPreviewMemberId && (
+                    <button
+                      type="button"
+                      onClick={() => onPreviewMemberId(selectedMember.id)}
+                      className="px-3.5 py-1.5 rounded-lg bg-[#F5A623] hover:bg-[#E59917] text-[#0B0E11] font-bold text-xs inline-flex items-center gap-1 transition-colors cursor-pointer"
+                    >
+                      <span>Inspect</span>
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMember(null)}
+                    aria-label="Close inspector"
+                    className="p-1.5 rounded-lg text-[#7D8590] hover:text-white hover:bg-[#1C2331] transition-colors cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ══════════════════════════════════════════════════════════════════
+            VIEW 2: HIGH-DENSITY MEMBERS TABLE
+           ══════════════════════════════════════════════════════════════════ */}
+        {viewMode === 'members' && (
+          <div>
+            {/* Filter & Search Bar */}
+            <div className="px-5 sm:px-8 py-3 border-b border-[#1E2533] flex flex-wrap items-center justify-between gap-3 bg-[#0F131A]">
+              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0B0E11] border border-[#1E2533]">
+                {(['all', 'L1', 'L2', 'L3'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setLineFilter(tab)}
+                    className={`px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      lineFilter === tab
+                        ? 'bg-[#171D28] text-white'
+                        : 'text-[#7D8590] hover:text-white'
+                    }`}
+                  >
+                    {tab === 'all' ? 'All' : tab}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full sm:w-60">
+                <Search className="w-3.5 h-3.5 text-[#5C6678] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search ID or wallet"
+                  aria-label="Search members by ID or wallet"
+                  className="w-full h-8 pl-8 pr-3 rounded-lg bg-[#0B0E11] border border-[#1E2533] text-xs font-mono text-white placeholder:text-[#4C5566] focus:outline-none focus:border-[#F5A623]/60"
+                />
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              {isInitialLoad ? (
+                <div className="divide-y divide-[#1E2533]">
+                  {[0, 1, 2, 3].map((i) => (
+                    <div key={i} className="h-12 px-5 sm:px-8 flex items-center justify-between">
+                      <div className="h-3 w-48 rounded bg-[#1A2130] animate-pulse" />
+                      <div className="h-3 w-20 rounded bg-[#1A2130] animate-pulse" />
+                    </div>
+                  ))}
+                </div>
+              ) : filteredRows.length === 0 ? (
+                <div className="px-6 py-14 text-center text-xs text-[#7D8590]">
+                  {allRows.length === 0 ? 'No community members yet.' : 'No members match your filter.'}
+                </div>
+              ) : (
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#1E2533] text-[11px] font-medium text-[#7D8590] bg-[#0D1117]/40">
+                      <th className="py-3 px-5 sm:px-8">ID</th>
+                      <th className="py-3 px-4">Line</th>
+                      <th className="py-3 px-4">Wallet</th>
+                      <th className="py-3 px-4">Tiers</th>
+                      <th className="py-3 px-4 text-right">Joined</th>
+                      <th className="py-3 px-5 sm:px-8 text-right">Profile</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#1E2533] text-xs">
+                    {filteredRows.map((row) => (
+                      <tr
+                        key={row.id}
+                        className="h-12 hover:bg-[#131822] transition-colors"
+                      >
+                        <td className="py-3 px-5 sm:px-8 font-mono font-semibold text-white tabular-nums">
+                          {row.id}
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <span
+                            className={`font-medium ${
+                              row.line === 'L1'
+                                ? 'text-[#F5A623]'
+                                : row.line === 'L2'
+                                ? 'text-[#E6C07B]'
+                                : 'text-[#8B949E]'
+                            }`}
+                          >
+                            {row.line}
+                          </span>
+                          <span aria-hidden="true" className="mx-1.5 text-[#364152]">/</span>
+                          <span className="font-mono text-[#7D8590] tabular-nums">{row.lineShare}</span>
+                        </td>
+                        <td className="py-3 px-4 font-mono text-[#8B949E] whitespace-nowrap">
+                          <div className="inline-flex items-center gap-2">
+                            <span>{formatAddress(row.wallet)}</span>
+                            <button
+                              type="button"
+                              onClick={() => copyAddress(row.wallet)}
+                              aria-label="Copy wallet"
+                              className="text-[#5C6678] hover:text-white transition-colors cursor-pointer"
+                            >
+                              {copiedWallet === row.wallet ? (
+                                <Check className="w-3.5 h-3.5 text-[#F5A623]" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            <a
+                              href={getExplorerUrl(row.wallet, 'address', config.network)}
+                              target="_blank"
+                              rel="noreferrer"
+                              aria-label="View on Explorer"
+                              className="text-[#5C6678] hover:text-[#F5A623] transition-colors"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <TierBars activeLevels={row.activeLevels} showCount />
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono text-[#7D8590] tabular-nums whitespace-nowrap">
+                          {formatJoinDate(row.joinTime)}
+                        </td>
+                        <td className="py-3 px-5 sm:px-8 text-right whitespace-nowrap">
+                          {onPreviewMemberId ? (
+                            <button
+                              type="button"
+                              onClick={() => onPreviewMemberId(row.id)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[#F5A623] hover:text-amber-300 transition-colors cursor-pointer"
+                            >
+                              <span>Inspect</span>
+                              <ArrowUpRight className="w-3.5 h-3.5" />
+                            </button>
+                          ) : (
+                            <span className="text-[#4C5566]">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
             </div>
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
 };

@@ -45,6 +45,8 @@ export interface AppDatabase {
   recordEarnings(earnings: EarningsRecord[]): Promise<void>;
   recordSystemPool(record: SystemPoolRecord): Promise<void>;
   getUserEarnings(wallet: string): Promise<EarningsRecord[]>;
+  getAllEarnings(): Promise<EarningsRecord[]>;
+  getAllSystemPoolRecords(): Promise<SystemPoolRecord[]>;
   getUserReferrals(wallet: string): Promise<{
     l1: UserRecord[];
     l2: UserRecord[];
@@ -103,10 +105,10 @@ class LocalFileDatabase implements AppDatabase {
           parsed.nextUserId = maxId + 1;
         }
 
-        // Ensure Root has ID 1 and all 12 slots active
+        // Ensure Root has ID 1 and all 5 slots active
         if (parsed.users && parsed.users[GENESIS_WALLET]) {
           parsed.users[GENESIS_WALLET].id = 1;
-          parsed.users[GENESIS_WALLET].activeLevels = Array.from({ length: 12 }, (_, i) => i + 1);
+          parsed.users[GENESIS_WALLET].activeLevels = Array.from({ length: 5 }, (_, i) => i + 1);
         }
 
         return parsed;
@@ -339,6 +341,14 @@ class LocalFileDatabase implements AppDatabase {
 
   async getUserEarnings(wallet: string): Promise<EarningsRecord[]> {
     return this.data.earnings.filter((e) => e.wallet === wallet);
+  }
+
+  async getAllEarnings(): Promise<EarningsRecord[]> {
+    return this.data.earnings;
+  }
+
+  async getAllSystemPoolRecords(): Promise<SystemPoolRecord[]> {
+    return this.data.systemPool;
   }
 
   async getUserReferrals(wallet: string): Promise<{
@@ -640,6 +650,35 @@ class SupabaseDatabaseAdapter implements AppDatabase {
     } catch {
       return this.localFallback.getUserEarnings(wallet);
     }
+  }
+
+  async getAllEarnings(): Promise<EarningsRecord[]> {
+    try {
+      const { data } = await this.client
+        .from('earnings')
+        .select('*')
+        .order('timestamp', { ascending: false });
+
+      if (!data) return this.localFallback.getAllEarnings();
+      return data.map((d) => ({
+        id: d.id,
+        wallet: d.wallet,
+        sourceWallet: d.source_wallet,
+        sourceUserId: d.source_user_id ?? undefined,
+        level: d.level,
+        amount: Number(d.amount),
+        transactionSignature: d.transaction_signature,
+        category: d.category,
+        timestamp: d.timestamp,
+        notes: d.notes ?? undefined,
+      }));
+    } catch {
+      return this.localFallback.getAllEarnings();
+    }
+  }
+
+  async getAllSystemPoolRecords(): Promise<SystemPoolRecord[]> {
+    return this.localFallback.getAllSystemPoolRecords();
   }
 
   async getUserReferrals(wallet: string): Promise<{

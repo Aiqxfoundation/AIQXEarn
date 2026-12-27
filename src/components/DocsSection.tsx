@@ -1,535 +1,798 @@
 import React, { FC, useState } from 'react';
 import {
-  BookOpen,
-  ShieldCheck,
-  Layers,
-  Users,
-  Repeat,
-  Zap,
-  CheckCircle2,
-  Lock,
-  ExternalLink,
   Copy,
   Check,
-  Coins,
-  Cpu,
-  Search,
+  ExternalLink,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  Download,
 } from 'lucide-react';
-import { AppConfig, getExplorerUrl } from '../lib/solana';
-import {
-  MATRIX_LEVELS_CONFIG,
-  OFFICIAL_TREASURY_WALLET,
-  GENESIS_ROOT_WALLET,
-} from '../lib/referral-engine';
-import { OFFICIAL_AIQX_MINT } from '../lib/marketData';
+import { AppConfig, getExplorerUrl, formatAddress } from '../lib/solana';
+import { OFFICIAL_TREASURY_WALLET } from '../lib/referral-engine';
+import { OFFICIAL_AIQX_MINT, VERIFIED_POOL_ADDRESS } from '../lib/marketData';
+import { GROWTH_TIERS } from '../lib/tiers';
+import { downloadGuideBookPdf } from '../lib/guidePdfGenerator';
 
 interface DocsSectionProps {
   config: AppConfig;
-  onNavigateToMatrix?: () => void;
+  onNavigateToGrowth?: () => void;
   onNavigateToJoin?: () => void;
-  onNavigateToContribute?: () => void;
 }
 
-export const DocsSection: FC<DocsSectionProps> = ({
-  config,
-  onNavigateToMatrix,
-  onNavigateToJoin,
-  onNavigateToContribute,
-}) => {
-  const [activeDocTab, setActiveDocTab] = useState<
-    'manifesto' | 'matrix-math' | 'id-system' | 'distribution' | 'treasury' | 'crossover' | 'contribute' | 'contracts'
-  >('manifesto');
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+type DocId =
+  | 'introduction'
+  | 'quickstart'
+  | 'tiers'
+  | 'rewards'
+  | 'renewals'
+  | 'treasury'
+  | 'token';
 
-  const handleCopy = async (val: string, key: string) => {
+interface DocItem {
+  id: DocId;
+  group: string;
+  title: string;
+  toc: string[];
+}
+
+const DOC_NAV: DocItem[] = [
+  {
+    id: 'introduction',
+    group: 'Overview',
+    title: 'Introduction',
+    toc: ['Core Principle', 'At a Glance', 'Key Properties'],
+  },
+  {
+    id: 'quickstart',
+    group: 'Overview',
+    title: 'Quick Start',
+    toc: ['Prerequisites', 'Join in 3 Steps', 'Invite Link'],
+  },
+  {
+    id: 'tiers',
+    group: 'Economics',
+    title: 'Growth Tiers',
+    toc: ['Progression Scale', 'Tier Schedule'],
+  },
+  {
+    id: 'rewards',
+    group: 'Economics',
+    title: 'Reward Split',
+    toc: ['Join Distribution', 'Renewal Distribution'],
+  },
+  {
+    id: 'renewals',
+    group: 'Economics',
+    title: 'Renewals & Pass-Up',
+    toc: ['Auto Renewal', 'Upward Pass-Up', 'Top 3 Leaders'],
+  },
+  {
+    id: 'treasury',
+    group: 'Protocol',
+    title: 'Treasury Policy',
+    toc: ['Allocation Rule', 'Verified Address'],
+  },
+  {
+    id: 'token',
+    group: 'Protocol',
+    title: 'Token & Pool',
+    toc: ['SPL Specifications', 'Contract Addresses'],
+  },
+];
+
+const NAV_GROUPS = ['Overview', 'Economics', 'Protocol'];
+
+const CopyButton: FC<{ value: string; label?: string }> = ({ value, label }) => {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(val);
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey(null), 2000);
-    } catch (e) {
-      console.warn('Copy failed', e);
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // Ignore clipboard permission errors
     }
   };
 
-  const docSections = [
-    { id: 'manifesto', label: '1. Manifesto & Protocol', icon: ShieldCheck },
-    { id: 'matrix-math', label: '2. 5-Level Matrix System', icon: Layers },
-    { id: 'id-system', label: '3. Permanent Sequential IDs', icon: Users },
-    { id: 'distribution', label: '4. Joining & Distribution', icon: Coins },
-    { id: 'treasury', label: '5. Treasury Policy', icon: Lock },
-    { id: 'crossover', label: '6. Auto Crossover Splits', icon: Repeat },
-    { id: 'contribute', label: '7. Contribute to Earn', icon: Zap },
-    { id: 'contracts', label: '8. Smart Contract & Audit', icon: Cpu },
-  ];
+  return (
+    <button
+      type="button"
+      onClick={handleCopy}
+      aria-label={label || 'Copy'}
+      className="inline-flex items-center gap-1.5 text-xs font-mono text-[#8B949E] hover:text-white transition-colors cursor-pointer shrink-0"
+    >
+      {copied ? (
+        <>
+          <Check className="w-3.5 h-3.5 text-emerald-400" />
+          <span className="text-emerald-400">Copied</span>
+        </>
+      ) : (
+        <>
+          <Copy className="w-3.5 h-3.5" />
+          {label && <span>{label}</span>}
+        </>
+      )}
+    </button>
+  );
+};
+
+const AddressBlock: FC<{ label: string; address: string; explorerUrl: string }> = ({
+  label,
+  address,
+  explorerUrl,
+}) => (
+  <div className="rounded-xl bg-[#0D1117] border border-[#1E2533] overflow-hidden">
+    <div className="px-4 py-2 border-b border-[#1E2533] flex items-center justify-between text-[11px]">
+      <span className="font-medium text-[#8B949E]">{label}</span>
+      <div className="flex items-center gap-3">
+        <CopyButton value={address} label="Copy" />
+        <a
+          href={explorerUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 font-mono text-[#8B949E] hover:text-[#F5A623] transition-colors"
+        >
+          <span>Explorer</span>
+          <ExternalLink className="w-3 h-3" />
+        </a>
+      </div>
+    </div>
+    <div className="px-4 py-3 font-mono text-xs text-[#E6EDF3] break-all select-all">
+      {address}
+    </div>
+  </div>
+);
+
+export const DocsSection: FC<DocsSectionProps> = ({
+  config,
+  onNavigateToGrowth,
+  onNavigateToJoin,
+}) => {
+  const [activeId, setActiveId] = useState<DocId>('introduction');
+
+  const activeIndex = DOC_NAV.findIndex((d) => d.id === activeId);
+  const currentDoc = DOC_NAV[activeIndex] || DOC_NAV[0];
+  const prevDoc = activeIndex > 0 ? DOC_NAV[activeIndex - 1] : null;
+  const nextDoc = activeIndex < DOC_NAV.length - 1 ? DOC_NAV[activeIndex + 1] : null;
+
+  const selectDoc = (id: DocId) => {
+    setActiveId(id);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
 
   return (
-    <div className="space-y-6 max-w-6xl mx-auto py-2">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-6 rounded-2xl bg-[#11161E] border border-[#1E2533] shadow-2xl">
-        <div className="space-y-1">
-          <div className="flex items-center space-x-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#F5A623] animate-pulse" />
-            <span className="text-xs font-mono font-bold uppercase tracking-wider text-[#F5A623]">
-              Protocol Documentation &amp; Architecture
-            </span>
-          </div>
-          <h1 className="text-2xl font-extrabold text-white tracking-tight">AIQX Knowledge Base</h1>
-          <p className="text-xs text-[#8B949E]">
-            Complete institutional specifications, 5-level mathematical models, on-chain rules, and security audits.
-          </p>
-        </div>
-
-        <div className="flex items-center space-x-2">
-          {onNavigateToJoin && (
-            <button
-              onClick={onNavigateToJoin}
-              className="px-4 py-2 rounded-xl bg-[#171D27] hover:bg-[#1E2533] border border-[#232B3B] text-white text-xs font-semibold cursor-pointer transition-colors"
-            >
-              Join (100 AIQX)
-            </button>
-          )}
-          {onNavigateToMatrix && (
-            <button
-              onClick={onNavigateToMatrix}
-              className="px-4 py-2 rounded-xl bg-[#F5A623] hover:bg-[#e59917] text-[#0B0E11] text-xs font-bold shadow-[0_4px_16px_rgba(245,166,35,0.25)] cursor-pointer transition-colors"
-            >
-              Open Matrix X →
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* 2-Column Docs Layout: Left navigation pill list, Right active document */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left Doc Sidebar */}
-        <div className="lg:col-span-4 space-y-2">
-          <div className="p-3 rounded-2xl bg-[#11161E] border border-[#1E2533] space-y-1 shadow-2xl">
-            <div className="px-3 py-2 text-[11px] font-mono font-bold text-[#8B949E] uppercase tracking-wider">
-              Sections
-            </div>
-            {docSections.map((sec) => {
-              const Icon = sec.icon;
-              const isActive = activeDocTab === sec.id;
-              return (
-                <button
-                  key={sec.id}
-                  onClick={() => setActiveDocTab(sec.id as any)}
-                  className={`w-full flex items-center space-x-3 px-3.5 py-3 rounded-xl text-left text-xs font-medium transition-all cursor-pointer ${
-                    isActive
-                      ? 'bg-[#171D27] text-[#F5A623] border border-[#F5A623]/40 font-bold shadow-sm'
-                      : 'text-[#8B949E] hover:text-white hover:bg-[#0B0E11]'
-                  }`}
-                >
-                  <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#F5A623]' : 'text-[#6E7681]'}`} />
-                  <span className="truncate">{sec.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Quick Contract Card */}
-          <div className="p-4 rounded-2xl bg-[#11161E] border border-[#1E2533] space-y-3 text-xs">
-            <div className="flex items-center justify-between text-[#8B949E]">
-              <span className="font-mono text-[11px]">AIQX Mint</span>
-              <span className="text-emerald-400 font-mono text-[10px]">SPL 6 Decimals</span>
-            </div>
-            <div className="p-2.5 rounded-xl bg-[#0B0E14] border border-[#1A2230] flex items-center justify-between font-mono text-[11px]">
-              <span className="text-blue-400 truncate max-w-[200px]">{OFFICIAL_AIQX_MINT}</span>
-              <button
-                onClick={() => handleCopy(OFFICIAL_AIQX_MINT, 'mint')}
-                className="p-1 hover:text-white text-[#8B949E] cursor-pointer"
-                title="Copy Mint"
-              >
-                {copiedKey === 'mint' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Right Active Document Pane */}
-        <div className="lg:col-span-8">
-          <div className="p-6 rounded-2xl bg-[#11161E] border border-[#1E2533] space-y-6 min-h-[500px]">
-            {/* 1. Manifesto */}
-            {activeDocTab === 'manifesto' && (
-              <div className="space-y-4">
-                <div className="border-b border-[#1E2533] pb-4">
-                  <h2 className="text-xl font-bold text-white">1. Protocol Manifesto &amp; Architecture</h2>
-                  <p className="text-xs text-[#8B949E] mt-1">
-                    AIQX Foundation Matrix Program: Built For Adoption &amp; Network | Contribute to Earn.
-                  </p>
+    <div className="py-4 lg:py-6">
+      {/* Classic 3-Column Crypto Docs Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[220px_minmax(0,1fr)_190px] gap-10 xl:gap-12 items-start">
+        {/* Column 1: Sticky Left Sidebar */}
+        <aside className="hidden lg:block sticky top-24 space-y-7 text-[13px]">
+          {NAV_GROUPS.map((group) => {
+            const items = DOC_NAV.filter((d) => d.group === group);
+            return (
+              <div key={group} className="space-y-2">
+                <div className="text-[11px] font-semibold tracking-wider uppercase text-[#6E7681] px-2.5">
+                  {group}
                 </div>
-
-                <div className="space-y-3 text-xs text-[#C9D1D9] leading-relaxed">
-                  <p>
-                    The AIQX Foundation Matrix Program is an institutional-grade, fully decentralized smart contract architecture deployed on the Solana blockchain.
-                    Traditional pyramid or centralized schemes retain administrative custody of funds, introduce counterparty default risk, and rely on arbitrary operator discretion.
-                  </p>
-                  <p>
-                    In contrast, AIQX operates on non-custodial SPL token transfers. Every incoming activation fee is atomically dispersed in the exact same transaction slot to verified uplines and the immutable Treasury wallet according to hardcoded mathematical rules.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
-                  <div className="p-4 rounded-xl bg-[#0B0E14] border border-[#1A2230] space-y-1">
-                    <span className="text-[10px] font-mono text-[#8B949E] uppercase">Blockchain</span>
-                    <div className="text-sm font-bold text-white">Solana Mainnet</div>
-                  </div>
-                  <div className="p-4 rounded-xl bg-[#0B0E14] border border-[#1A2230] space-y-1">
-                    <span className="text-[10px] font-mono text-[#8B949E] uppercase">Fixed Supply</span>
-                    <div className="text-sm font-bold text-emerald-400">4,500,000 AIQX</div>
-                  </div>
-                  <div className="p-4 rounded-xl bg-[#0B0E14] border border-[#1A2230] space-y-1">
-                    <span className="text-[10px] font-mono text-[#8B949E] uppercase">Slots Program</span>
-                    <div className="text-sm font-bold text-blue-400">5 Independent Levels</div>
-                  </div>
-                </div>
+                <nav className="space-y-0.5" aria-label={group}>
+                  {items.map((item) => {
+                    const isActive = item.id === activeId;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => selectDoc(item.id)}
+                        className={`relative w-full text-left px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                          isActive
+                            ? 'text-[#F5A623] bg-[#F5A623]/[0.07] font-semibold'
+                            : 'text-[#8B949E] hover:text-white hover:bg-[#11161E]'
+                        }`}
+                      >
+                        {item.title}
+                      </button>
+                    );
+                  })}
+                </nav>
               </div>
-            )}
+            );
+          })}
 
-            {/* 2. 5-Level Math */}
-            {activeDocTab === 'matrix-math' && (
-              <div className="space-y-4">
-                <div className="border-b border-[#1E2533] pb-4">
-                  <h2 className="text-xl font-bold text-white">2. 5-Level Independent Matrix Mathematics</h2>
-                  <p className="text-xs text-[#8B949E] mt-1">
-                    Pure slot-based system: 5 Independent Levels with doubling fees (100 to 1,600 AIQX) and customized spot formations. Everyone earns under identical opportunities.
+          <div className="pt-5 border-t border-[#1E2533] space-y-2 px-2.5">
+            <button
+              type="button"
+              onClick={downloadGuideBookPdf}
+              className="w-full py-2 px-3 rounded-lg bg-[#F5A623] hover:bg-[#e59917] text-[#0B0E11] text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Download PDF Book</span>
+            </button>
+            {onNavigateToJoin && (
+              <button
+                type="button"
+                onClick={onNavigateToJoin}
+                className="w-full py-2 px-3 rounded-lg bg-[#11161E] hover:bg-[#171D27] border border-[#1E2533] text-white text-xs font-medium text-center transition-colors cursor-pointer"
+              >
+                Join Network
+              </button>
+            )}
+            {onNavigateToGrowth && (
+              <button
+                type="button"
+                onClick={onNavigateToGrowth}
+                className="w-full py-2 px-3 rounded-lg bg-[#11161E] hover:bg-[#171D27] border border-[#1E2533] text-white text-xs font-medium text-center transition-colors cursor-pointer"
+              >
+                Open Growth
+              </button>
+            )}
+          </div>
+        </aside>
+
+        {/* Column 2: Main Editorial Article */}
+        <article className="min-w-0 max-w-3xl space-y-10">
+
+          {/* ── 1. INTRODUCTION ── */}
+          {activeId === 'introduction' && (
+            <div className="space-y-9">
+              <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-7 border-b border-[#1E2533]">
+                <div className="space-y-3">
+                  <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
+                    AIQX Network Documentation
+                  </h1>
+                  <p className="text-[15px] text-[#8B949E] leading-relaxed max-w-2xl">
+                    Community-driven invite-to-earn protocol on Solana with instant peer-to-peer SPL settlement.
                   </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={downloadGuideBookPdf}
+                  className="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#F5A623] hover:bg-[#e59917] text-[#0B0E11] text-xs font-bold transition-colors cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Download PDF Book</span>
+                </button>
+              </header>
 
-                <div className="overflow-x-auto rounded-xl border border-[#1E2533]">
-                  <table className="w-full text-left text-xs font-mono">
-                    <thead className="bg-[#171D27] text-[#8B949E] text-[11px] uppercase border-b border-[#1E2533]">
-                      <tr>
-                        <th className="py-2.5 px-3">Level</th>
-                        <th className="py-2.5 px-3">Spot Formation</th>
-                        <th className="py-2.5 px-3">Direct Spots</th>
-                        <th className="py-2.5 px-3">Recycle Spot</th>
-                        <th className="py-2.5 px-3">Capacity</th>
-                        <th className="py-2.5 px-3">Direct Reward</th>
-                        <th className="py-2.5 px-3 text-right">Package Fee</th>
+              <section className="space-y-3">
+                <h2 className="text-lg font-semibold text-white tracking-tight">Core Principle</h2>
+                <p className="text-sm text-[#C9D1D9] leading-7">
+                  Members receive a permanent sequential ID upon joining with <span className="font-mono text-white">100 AIQX</span>.
+                  Every contribution splits atomically across upline wallets inside the same Solana transaction—with zero
+                  centralized custody of referral commissions.
+                </p>
+              </section>
+
+              <section className="space-y-4">
+                <h2 className="text-lg font-semibold text-white tracking-tight">At a Glance</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-3 rounded-xl bg-[#11161E] border border-[#1E2533] divide-y sm:divide-y-0 sm:divide-x divide-[#1E2533]">
+                  <div className="p-5">
+                    <div className="text-xs text-[#8B949E]">Settlement</div>
+                    <div className="mt-1.5 text-lg font-bold text-white">Solana</div>
+                    <div className="text-[11px] font-mono text-[#6E7681] mt-0.5">SPL · 6 decimals</div>
+                  </div>
+                  <div className="p-5">
+                    <div className="text-xs text-[#8B949E]">Entry Fee</div>
+                    <div className="mt-1.5 text-lg font-mono font-bold tabular-nums text-[#F5A623]">100 AIQX</div>
+                    <div className="text-[11px] text-[#6E7681] mt-0.5">Starter tier</div>
+                  </div>
+                  <div className="p-5">
+                    <div className="text-xs text-[#8B949E]">Growth Path</div>
+                    <div className="mt-1.5 text-lg font-mono font-bold tabular-nums text-emerald-400">5 Tiers</div>
+                    <div className="text-[11px] text-[#6E7681] mt-0.5">100 to 1,600 AIQX</div>
+                  </div>
+                </div>
+              </section>
+
+              <section className="space-y-3">
+                <h2 className="text-lg font-semibold text-white tracking-tight">Key Properties</h2>
+                <div className="rounded-xl border border-[#1E2533] divide-y divide-[#1E2533] text-sm">
+                  {[
+                    { k: 'Non-custodial', v: 'Payouts route directly to member wallets in real time.' },
+                    { k: 'Immutable IDs', v: 'Sequential Member IDs and sponsor links never change.' },
+                    { k: 'Zero Treasury on Join', v: 'Treasury receives 0 AIQX from new member onboarding splits.' },
+                    { k: 'Auto Renewal', v: 'Completed tier cycles renew automatically to continue earning.' },
+                  ].map((row) => (
+                    <div key={row.k} className="px-5 py-3.5 grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-1 sm:gap-4">
+                      <span className="font-medium text-white">{row.k}</span>
+                      <span className="text-[#8B949E]">{row.v}</span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* ── 2. QUICK START ── */}
+          {activeId === 'quickstart' && (
+            <div className="space-y-9">
+              <header className="space-y-3 pb-7 border-b border-[#1E2533]">
+                <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
+                  Quick Start
+                </h1>
+                <p className="text-[15px] text-[#8B949E] leading-relaxed">
+                  Join AIQX Network and activate your permanent Member ID in three steps.
+                </p>
+              </header>
+
+              <section className="space-y-3">
+                <h2 className="text-lg font-semibold text-white tracking-tight">Prerequisites</h2>
+                <div className="rounded-xl bg-[#11161E] border border-[#1E2533] divide-y divide-[#1E2533] text-sm font-mono">
+                  <div className="px-5 py-3 flex items-center justify-between">
+                    <span className="font-sans text-[#C9D1D9]">Solana wallet (Phantom / Solflare)</span>
+                    <span className="text-emerald-400 text-xs">Mainnet</span>
+                  </div>
+                  <div className="px-5 py-3 flex items-center justify-between">
+                    <span className="font-sans text-[#C9D1D9]">Starter tier balance</span>
+                    <span className="text-[#F5A623] text-xs font-bold">100 AIQX</span>
+                  </div>
+                  <div className="px-5 py-3 flex items-center justify-between">
+                    <span className="font-sans text-[#C9D1D9]">Estimated network fee</span>
+                    <span className="text-[#8B949E] text-xs">~0.005 SOL</span>
+                  </div>
+                </div>
+              </section>
+
+              <section className="space-y-4">
+                <h2 className="text-lg font-semibold text-white tracking-tight">Join in 3 Steps</h2>
+                <ol className="space-y-5">
+                  {[
+                    {
+                      n: '01',
+                      title: 'Connect wallet',
+                      desc: 'Use the wallet button in the top bar to connect on Solana Mainnet.',
+                    },
+                    {
+                      n: '02',
+                      title: 'Verify sponsor ID',
+                      desc: 'Open Join and enter your sponsor ID or Solana address (defaults to ID 1).',
+                    },
+                    {
+                      n: '03',
+                      title: 'Confirm atomic transfer',
+                      desc: 'Approve the 100 AIQX transaction to mint your permanent Member ID.',
+                    },
+                  ].map((step) => (
+                    <li key={step.n} className="flex items-start gap-4">
+                      <span className="w-8 h-8 rounded-lg bg-[#11161E] border border-[#1E2533] font-mono text-xs font-bold text-[#F5A623] flex items-center justify-center shrink-0 mt-0.5">
+                        {step.n}
+                      </span>
+                      <div className="space-y-1">
+                        <div className="text-sm font-semibold text-white">{step.title}</div>
+                        <div className="text-sm text-[#8B949E]">{step.desc}</div>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+
+              <section className="space-y-3">
+                <h2 className="text-lg font-semibold text-white tracking-tight">Invite Link</h2>
+                <div className="rounded-xl bg-[#0D1117] border border-[#1E2533] px-4 py-3 font-mono text-xs text-[#C9D1D9]">
+                  https://aiqx.network/?ref=<span className="text-[#F5A623] font-semibold">{'{YOUR_MEMBER_ID}'}</span>
+                </div>
+                {onNavigateToJoin && (
+                  <div className="pt-2">
+                    <button
+                      type="button"
+                      onClick={onNavigateToJoin}
+                      className="px-5 py-2.5 rounded-lg bg-[#F5A623] hover:bg-[#e59917] text-[#0B0E11] text-xs font-bold inline-flex items-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <span>Open Join Flow</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+
+          {/* ── 3. GROWTH TIERS ── */}
+          {activeId === 'tiers' && (
+            <div className="space-y-9">
+              <header className="space-y-3 pb-7 border-b border-[#1E2533]">
+                <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
+                  Growth Tiers
+                </h1>
+                <p className="text-[15px] text-[#8B949E] leading-relaxed">
+                  Five independent community tiers with doubling entry values and proportional rewards.
+                </p>
+              </header>
+
+              <section className="space-y-4">
+                <h2 className="text-lg font-semibold text-white tracking-tight">Progression Scale</h2>
+                <div className="rounded-xl bg-[#11161E] border border-[#1E2533] p-6">
+                  <div className="grid grid-cols-5 gap-3 sm:gap-5 items-end h-40">
+                    {GROWTH_TIERS.map((t, i) => {
+                      const heights = ['34%', '50%', '66%', '83%', '100%'];
+                      return (
+                        <div key={t.level} className="h-full flex flex-col justify-end gap-2">
+                          <span className="text-center font-mono text-[11px] tabular-nums text-[#F5A623] font-semibold">
+                            {t.entryFee.toLocaleString()}
+                          </span>
+                          <div
+                            className="w-full rounded-lg bg-gradient-to-t from-[#F5A623]/15 to-[#F5A623]/40 border border-[#F5A623]/45"
+                            style={{ height: heights[i] }}
+                          />
+                          <span className="text-center text-[11px] font-medium text-[#C9D1D9] truncate">
+                            {t.name}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </section>
+
+              <section className="space-y-4">
+                <h2 className="text-lg font-semibold text-white tracking-tight">Tier Schedule</h2>
+                <div className="rounded-xl border border-[#1E2533] overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-[#11161E] border-b border-[#1E2533] text-[#8B949E] font-medium">
+                        <th className="py-3 px-4">Tier</th>
+                        <th className="py-3 px-4 text-right">Entry</th>
+                        <th className="py-3 px-4 text-right">Direct 50%</th>
+                        <th className="py-3 px-4 text-right">2nd 30%</th>
+                        <th className="py-3 px-4 text-right">3rd 5%</th>
+                        <th className="py-3 px-4 text-right">Pool 15%</th>
+                        <th className="py-3 px-4 text-right">Cycle</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#1A2230] text-[#E6EDF3]">
-                      {MATRIX_LEVELS_CONFIG.map((s) => {
-                        const formationName =
-                          s.level === 1
-                            ? 'Horizontal Trio (3 in line)'
-                            : s.level === 2
-                            ? '2×2 Square Matrix'
-                            : s.level === 3
-                            ? '3 Top + 2 Bottom'
-                            : s.level === 4
-                            ? '2 Top + 4 Bottom'
-                            : '4 Top + 3 Bottom';
-
-                        return (
-                          <tr key={s.slot} className="hover:bg-[#141A24]">
-                            <td className="py-2 px-3 font-bold text-blue-400">Level {s.level}</td>
-                            <td className="py-2 px-3 text-[#93C5FD] font-mono text-[11px]">{formationName}</td>
-                            <td className="py-2 px-3 text-emerald-400 font-bold">{s.directSpots} Direct</td>
-                            <td className="py-2 px-3 text-cyan-400 font-bold">1 Recycle (⟳)</td>
-                            <td className="py-2 px-3">{s.slots} Spots</td>
-                            <td className="py-2 px-3 text-emerald-400">+{s.directReward.toLocaleString()} AIQX</td>
-                            <td className="py-2 px-3 text-right font-bold text-[#F5A623]">{s.totalPackageFee.toLocaleString()} AIQX</td>
-                          </tr>
-                        );
-                      })}
+                    <tbody className="divide-y divide-[#1E2533] font-mono tabular-nums">
+                      {GROWTH_TIERS.map((t) => (
+                        <tr key={t.level} className="hover:bg-[#11161E]/70 transition-colors">
+                          <td className="py-3 px-4 font-sans font-semibold text-white">{t.name}</td>
+                          <td className="py-3 px-4 text-right text-[#F5A623] font-semibold">
+                            {t.entryFee.toLocaleString()}
+                          </td>
+                          <td className="py-3 px-4 text-right text-emerald-400">
+                            +{t.directReward.toLocaleString()}
+                          </td>
+                          <td className="py-3 px-4 text-right text-[#E6EDF3]">
+                            +{t.secondCircleReward.toLocaleString()}
+                          </td>
+                          <td className="py-3 px-4 text-right text-[#C9D1D9]">
+                            +{t.thirdCircleReward.toLocaleString()}
+                          </td>
+                          <td className="py-3 px-4 text-right text-[#8B949E]">
+                            {t.tierPoolFee.toLocaleString()}
+                          </td>
+                          <td className="py-3 px-4 text-right text-[#8B949E] font-sans">
+                            {t.cycleSize} members
+                          </td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>
+                <p className="text-xs text-[#6E7681]">
+                  All values denominated in AIQX. Each cycle pays {GROWTH_TIERS[0].directMembersBeforeRenewal}–{GROWTH_TIERS[4].directMembersBeforeRenewal} direct rewards plus 1 automatic renewal.
+                </p>
+              </section>
+            </div>
+          )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-xs font-mono">
-                  <div className="p-4 rounded-xl bg-[#0B0E14] border border-[#1A2332] space-y-2">
-                    <span className="font-bold text-white uppercase text-[11px] block">Level Spot Architectures</span>
-                    <ul className="space-y-1 text-[#8B949E] text-[11px]">
-                      <li><strong className="text-white">Level 1 (100 AIQX):</strong> 3 spots — 2 Direct + 1 Recycle (Horizontal Row)</li>
-                      <li><strong className="text-white">Level 2 (200 AIQX):</strong> 4 spots — 3 Direct + 1 Recycle (2×2 Square Formation)</li>
-                      <li><strong className="text-white">Level 3 (400 AIQX):</strong> 5 spots — 4 Direct + 1 Recycle (3 Top + 2 Bottom)</li>
-                      <li><strong className="text-white">Level 4 (800 AIQX):</strong> 6 spots — 5 Direct + 1 Recycle (2 Top + 4 Bottom)</li>
-                      <li><strong className="text-white">Level 5 (1,600 AIQX):</strong> 7 spots — 6 Direct + 1 Recycle (4 Top + 3 Bottom)</li>
-                    </ul>
+          {/* ── 4. REWARD SPLIT ── */}
+          {activeId === 'rewards' && (
+            <div className="space-y-9">
+              <header className="space-y-3 pb-7 border-b border-[#1E2533]">
+                <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
+                  Reward Split
+                </h1>
+                <p className="text-[15px] text-[#8B949E] leading-relaxed">
+                  Exact token allocation formulas for new member onboarding and cycle renewals.
+                </p>
+              </header>
+
+              {/* Join Distribution */}
+              <section className="space-y-4">
+                <div className="flex items-baseline justify-between">
+                  <h2 className="text-lg font-semibold text-white tracking-tight">Join Distribution</h2>
+                  <span className="font-mono text-sm font-bold text-[#F5A623]">100 AIQX base</span>
+                </div>
+
+                <div className="flex h-3 w-full rounded-full overflow-hidden gap-0.5">
+                  <div className="bg-[#F5A623]" style={{ width: '50%' }} />
+                  <div className="bg-[#10B981]" style={{ width: '30%' }} />
+                  <div className="bg-[#60A5FA]" style={{ width: '5%' }} />
+                  <div className="bg-[#2E384D]" style={{ width: '15%' }} />
+                </div>
+
+                <div className="rounded-xl border border-[#1E2533] overflow-hidden">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <tbody className="divide-y divide-[#1E2533]">
+                      <tr className="bg-[#11161E]/60">
+                        <td className="py-3 px-4 font-medium text-white">Direct sponsor (Line 1)</td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-[#F5A623] text-right">50%</td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-white font-semibold text-right">50 AIQX</td>
+                      </tr>
+                      <tr>
+                        <td className="py-3 px-4 font-medium text-white">Second circle (Line 2)</td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-emerald-400 text-right">30%</td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-white font-semibold text-right">30 AIQX</td>
+                      </tr>
+                      <tr className="bg-[#11161E]/60">
+                        <td className="py-3 px-4 font-medium text-white">Third circle (Line 3)</td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-blue-400 text-right">5%</td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-white font-semibold text-right">5 AIQX</td>
+                      </tr>
+                      <tr>
+                        <td className="py-3 px-4 font-medium text-white">Tier activation pool</td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-[#8B949E] text-right">15%</td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-[#C9D1D9] font-semibold text-right">15 AIQX</td>
+                      </tr>
+                      <tr className="bg-[#11161E]/60">
+                        <td className="py-3 px-4 font-medium text-[#8B949E]">Protocol treasury</td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-[#6E7681] text-right">0%</td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-emerald-400 font-semibold text-right">0 AIQX</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              {/* Renewal Distribution */}
+              <section className="space-y-4">
+                <div className="flex items-baseline justify-between">
+                  <h2 className="text-lg font-semibold text-white tracking-tight">Renewal Distribution</h2>
+                  <span className="font-mono text-sm font-bold text-[#F5A623]">100 AIQX base</span>
+                </div>
+
+                <div className="flex h-3 w-full rounded-full overflow-hidden gap-0.5">
+                  <div className="bg-[#10B981]" style={{ width: '50%' }} />
+                  <div className="bg-[#F5A623]" style={{ width: '40%' }} />
+                  <div className="bg-[#2E384D]" style={{ width: '10%' }} />
+                </div>
+
+                <div className="rounded-xl border border-[#1E2533] overflow-hidden">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <tbody className="divide-y divide-[#1E2533]">
+                      <tr className="bg-[#11161E]/60">
+                        <td className="py-3 px-4 font-medium text-white">Qualified upline (pass-up eligible)</td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-emerald-400 text-right">50%</td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-white font-semibold text-right">50 AIQX</td>
+                      </tr>
+                      <tr>
+                        <td className="py-3 px-4 font-medium text-white">Top 3 community leaders (20 / 12 / 8)</td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-[#F5A623] text-right">40%</td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-white font-semibold text-right">40 AIQX</td>
+                      </tr>
+                      <tr className="bg-[#11161E]/60">
+                        <td className="py-3 px-4 font-medium text-white">Protocol treasury</td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-[#8B949E] text-right">10%</td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-[#C9D1D9] font-semibold text-right">10 AIQX</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* ── 5. RENEWALS & PASS-UP ── */}
+          {activeId === 'renewals' && (
+            <div className="space-y-9">
+              <header className="space-y-3 pb-7 border-b border-[#1E2533]">
+                <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
+                  Renewals &amp; Pass-Up
+                </h1>
+                <p className="text-[15px] text-[#8B949E] leading-relaxed">
+                  Automatic cycle reopening, upward reward routing, and downline leader incentives.
+                </p>
+              </header>
+
+              <section className="space-y-3">
+                <h2 className="text-lg font-semibold text-white tracking-tight">Auto Renewal</h2>
+                <p className="text-sm text-[#C9D1D9] leading-7">
+                  When a tier fills its final member position, a fresh cycle at the same tier opens immediately
+                  without changing tiers or requiring manual reactivation.
+                </p>
+              </section>
+
+              <section className="space-y-4">
+                <h2 className="text-lg font-semibold text-white tracking-tight">Upward Pass-Up</h2>
+                <p className="text-sm text-[#8B949E] leading-7">
+                  If a member activates a higher tier than their direct sponsor holds, the reward routes upward
+                  to the nearest qualified upline who has that tier unlocked.
+                </p>
+
+                <div className="rounded-xl bg-[#11161E] border border-[#1E2533] p-5 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs">
+                  <div className="px-4 py-2.5 rounded-lg bg-[#0B0E11] border border-[#1E2533] text-center w-full sm:w-auto">
+                    <div className="text-[#8B949E] text-[11px]">Member</div>
+                    <div className="font-semibold text-white mt-0.5">Unlocks Tier 3</div>
                   </div>
-
-                  <div className="p-4 rounded-xl bg-[#0B0E14] border border-[#1A2332] space-y-2">
-                    <span className="font-bold text-white uppercase text-[11px] block">Recycling &amp; Upline Logic</span>
-                    <p className="text-[#8B949E] text-[11px] leading-relaxed">
-                      When the final recycling spot (⟳) is filled, the level recycles immediately: 50% to nearest qualified upline (crossover enabled), 10% to Treasury, and 40% distributed across the user’s top 3 downline leaders (20%, 12%, 8%). A fresh cycle of the same level opens instantly!
-                    </p>
-                    <p className="text-emerald-400 text-[11px] font-bold">
-                      Sponsor / Upline ID remains permanently anchored on top of all level cards.
-                    </p>
+                  <ArrowUp className="w-4 h-4 text-[#6E7681] sm:rotate-90 shrink-0" />
+                  <div className="px-4 py-2.5 rounded-lg bg-[#0B0E11] border border-[#1E2533] text-center w-full sm:w-auto opacity-70">
+                    <div className="text-[#8B949E] text-[11px]">Direct Sponsor</div>
+                    <div className="font-medium text-[#C9D1D9] mt-0.5">Tier 3 Locked</div>
+                  </div>
+                  <ArrowUp className="w-4 h-4 text-[#F5A623] sm:rotate-90 shrink-0" />
+                  <div className="px-4 py-2.5 rounded-lg bg-[#F5A623]/10 border border-[#F5A623]/40 text-center w-full sm:w-auto">
+                    <div className="text-[#F5A623] text-[11px]">Active Upline</div>
+                    <div className="font-semibold text-white mt-0.5">Receives Reward</div>
                   </div>
                 </div>
-              </div>
+              </section>
+
+              <section className="space-y-4">
+                <h2 className="text-lg font-semibold text-white tracking-tight">Top 3 Leaders (40%)</h2>
+                <div className="grid grid-cols-3 gap-3">
+                  {[
+                    { rank: 'Rank 1', share: '50%', amount: '20 AIQX' },
+                    { rank: 'Rank 2', share: '30%', amount: '12 AIQX' },
+                    { rank: 'Rank 3', share: '20%', amount: '8 AIQX' },
+                  ].map((r) => (
+                    <div key={r.rank} className="rounded-xl bg-[#11161E] border border-[#1E2533] p-4 text-center">
+                      <div className="text-xs text-[#8B949E]">{r.rank}</div>
+                      <div className="mt-1.5 text-xl font-mono font-bold tabular-nums text-[#F5A623]">
+                        {r.amount}
+                      </div>
+                      <div className="text-[11px] font-mono text-[#6E7681] mt-0.5">{r.share} of pool</div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* ── 6. TREASURY POLICY ── */}
+          {activeId === 'treasury' && (
+            <div className="space-y-9">
+              <header className="space-y-3 pb-7 border-b border-[#1E2533]">
+                <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
+                  Treasury Policy
+                </h1>
+                <p className="text-[15px] text-[#8B949E] leading-relaxed">
+                  Strict separation between member commissions and protocol operational reserve.
+                </p>
+              </header>
+
+              <section className="space-y-4">
+                <h2 className="text-lg font-semibold text-white tracking-tight">Allocation Rule</h2>
+                <div className="rounded-xl border border-[#1E2533] divide-y divide-[#1E2533] text-sm">
+                  <div className="px-5 py-3.5 flex items-center justify-between">
+                    <span className="text-[#C9D1D9]">Base join split allocation</span>
+                    <span className="font-mono font-bold text-emerald-400">0 AIQX (0%)</span>
+                  </div>
+                  <div className="px-5 py-3.5 flex items-center justify-between">
+                    <span className="text-[#C9D1D9]">Cycle renewal allocation</span>
+                    <span className="font-mono font-bold text-[#F5A623]">10%</span>
+                  </div>
+                  <div className="px-5 py-3.5 flex items-center justify-between">
+                    <span className="text-[#C9D1D9]">Admin custody of payouts</span>
+                    <span className="font-mono font-bold text-white">None</span>
+                  </div>
+                </div>
+              </section>
+
+              <section className="space-y-3">
+                <h2 className="text-lg font-semibold text-white tracking-tight">Verified Address</h2>
+                <AddressBlock
+                  label="Treasury Wallet (Solana)"
+                  address={OFFICIAL_TREASURY_WALLET}
+                  explorerUrl={getExplorerUrl(OFFICIAL_TREASURY_WALLET, 'address', config.network)}
+                />
+              </section>
+            </div>
+          )}
+
+          {/* ── 7. TOKEN & POOL ── */}
+          {activeId === 'token' && (
+            <div className="space-y-9">
+              <header className="space-y-3 pb-7 border-b border-[#1E2533]">
+                <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
+                  Token &amp; Pool
+                </h1>
+                <p className="text-[15px] text-[#8B949E] leading-relaxed">
+                  Canonical SPL token specifications and verified Raydium liquidity pool on Solana.
+                </p>
+              </header>
+
+              <section className="space-y-4">
+                <h2 className="text-lg font-semibold text-white tracking-tight">SPL Specifications</h2>
+                <div className="rounded-xl border border-[#1E2533] divide-y divide-[#1E2533] text-sm">
+                  {[
+                    { k: 'Standard', v: 'SPL Token (Solana)' },
+                    { k: 'Decimals', v: '6' },
+                    { k: 'Primary Pair', v: 'AIQX / SOL (Raydium)' },
+                    { k: 'Mint Authority', v: 'Revoked', accent: 'text-emerald-400' },
+                    { k: 'Freeze Authority', v: 'Revoked', accent: 'text-emerald-400' },
+                  ].map((row) => (
+                    <div key={row.k} className="px-5 py-3 flex items-center justify-between">
+                      <span className="text-[#8B949E]">{row.k}</span>
+                      <span className={`font-mono font-semibold ${row.accent || 'text-white'}`}>
+                        {row.v}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              <section className="space-y-4">
+                <h2 className="text-lg font-semibold text-white tracking-tight">Contract Addresses</h2>
+                <AddressBlock
+                  label="AIQX Token Mint"
+                  address={OFFICIAL_AIQX_MINT}
+                  explorerUrl={getExplorerUrl(OFFICIAL_AIQX_MINT, 'address', 'mainnet-beta')}
+                />
+                <AddressBlock
+                  label="Raydium Liquidity Pool (AIQX / SOL)"
+                  address={VERIFIED_POOL_ADDRESS}
+                  explorerUrl={getExplorerUrl(VERIFIED_POOL_ADDRESS, 'address', 'mainnet-beta')}
+                />
+              </section>
+            </div>
+          )}
+
+          {/* Previous / Next Pagination */}
+          <nav
+            aria-label="Documentation pagination"
+            className="pt-8 border-t border-[#1E2533] grid grid-cols-1 sm:grid-cols-2 gap-3"
+          >
+            {prevDoc ? (
+              <button
+                type="button"
+                onClick={() => selectDoc(prevDoc.id)}
+                className="p-4 rounded-xl bg-[#11161E] hover:bg-[#171D27] border border-[#1E2533] text-left transition-colors cursor-pointer group"
+              >
+                <div className="text-[11px] text-[#6E7681] inline-flex items-center gap-1">
+                  <ArrowLeft className="w-3 h-3" />
+                  <span>Previous</span>
+                </div>
+                <div className="text-sm font-semibold text-white group-hover:text-[#F5A623] mt-1 transition-colors">
+                  {prevDoc.title}
+                </div>
+              </button>
+            ) : (
+              <div className="hidden sm:block" />
             )}
 
-            {/* 3. ID System */}
-            {activeDocTab === 'id-system' && (
-              <div className="space-y-4">
-                <div className="border-b border-[#1E2533] pb-4">
-                  <h2 className="text-xl font-bold text-white">3. Permanent Sequential ID Registration System</h2>
-                  <p className="text-xs text-[#8B949E] mt-1">
-                    Immutable membership hierarchy with strict preservation of sponsor relationships.
-                  </p>
+            {nextDoc && (
+              <button
+                type="button"
+                onClick={() => selectDoc(nextDoc.id)}
+                className="p-4 rounded-xl bg-[#11161E] hover:bg-[#171D27] border border-[#1E2533] text-right transition-colors cursor-pointer group"
+              >
+                <div className="text-[11px] text-[#6E7681] inline-flex items-center justify-end gap-1">
+                  <span>Next</span>
+                  <ArrowRight className="w-3 h-3" />
                 </div>
-
-                <div className="space-y-3 text-xs text-[#C9D1D9] leading-relaxed">
-                  <p>
-                    Every participant receives a permanent, monotonically incrementing integer ID upon initial activation (100 AIQX).
-                  </p>
-                  <ul className="list-disc pl-5 space-y-1.5 text-[#8B949E]">
-                    <li><strong className="text-white">ID 1 (ROOT / Genesis)</strong>: Root anchor of the entire matrix tree.</li>
-                    <li><strong className="text-white">ID 2, ID 3, ...</strong>: Sequentially minted IDs on-chain.</li>
-                    <li><strong className="text-white">Separation of Structures</strong>: The referral hierarchy (Sponsor ID) is permanent and never mutated by spillover. The matrix structure (Parent ID) dynamically fills slots left-to-right, top-to-bottom.</li>
-                  </ul>
+                <div className="text-sm font-semibold text-white group-hover:text-[#F5A623] mt-1 transition-colors">
+                  {nextDoc.title}
                 </div>
-
-                <div className="p-4 rounded-xl bg-[#0B0E14] border border-[#1A2230] font-mono text-xs text-blue-400">
-                  ID 1 (ROOT) → ID 2 (Direct Sponsor: 1) → ID 3 (Spillover Child under ID 2)
-                </div>
-              </div>
+              </button>
             )}
+          </nav>
+        </article>
 
-            {/* 4. Distribution */}
-            {activeDocTab === 'distribution' && (
-              <div className="space-y-4">
-                <div className="border-b border-[#1E2533] pb-4">
-                  <h2 className="text-xl font-bold text-white">4. Two Separate 100 AIQX Mechanisms</h2>
-                  <p className="text-xs text-[#8B949E] mt-1">
-                    Strict mathematical distinction between New Member Onboarding and Same-Level Slot Recycling.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* Mechanism 1 */}
-                  <div className="p-4 rounded-xl bg-[#0B0E14] border border-emerald-500/30 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-white uppercase tracking-wider">1. Initial Joining (100 AIQX)</span>
-                      <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-emerald-500/20 text-emerald-400 font-bold">New Member</span>
-                    </div>
-                    <div className="space-y-2 text-xs font-mono">
-                      <div className="flex justify-between">
-                        <span className="text-[#8B949E]">Direct Referral (Line 1)</span>
-                        <span className="font-bold text-emerald-400">50 AIQX (50%)</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-[#8B949E]">Indirect Line (Line 2)</span>
-                        <span className="font-bold text-purple-400">30 AIQX (30%)</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-[#8B949E]">Third Line (Line 3)</span>
-                        <span className="font-bold text-amber-400">5 AIQX (5%)</span>
-                      </div>
-                      <div className="flex justify-between border-t border-[#1E2533] pt-2">
-                        <span className="text-[#8B949E]">Slot Activation (Vault)</span>
-                        <span className="font-bold text-cyan-400">15 AIQX (15%)</span>
-                      </div>
-                      <div className="flex justify-between border-t border-[#1E2533] pt-2">
-                        <span className="text-white font-bold">Protocol Treasury</span>
-                        <span className="font-bold text-emerald-400">0 AIQX (0%)</span>
-                      </div>
-                    </div>
-                    <p className="text-[11px] text-[#8B949E]">
-                      Fixed for all new entries. Treasury gets 0 AIQX from this initial onboarding fee.
-                    </p>
-                  </div>
-
-                  {/* Mechanism 2 */}
-                  <div className="p-4 rounded-xl bg-[#0B0E14] border border-cyan-500/30 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-white uppercase tracking-wider">2. Slot Recycling (100 AIQX)</span>
-                      <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-500/20 text-cyan-400 font-bold">Slot Full</span>
-                    </div>
-                    <div className="space-y-2 text-xs font-mono">
-                      <div className="flex justify-between">
-                        <span className="text-[#8B949E]">Eligible Upline (Active Level)</span>
-                        <span className="font-bold text-cyan-400">50 AIQX (50%)</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-[#8B949E]">Protocol Treasury</span>
-                        <span className="font-bold text-amber-400">10 AIQX (10%)</span>
-                      </div>
-                      <div className="flex justify-between border-t border-[#1E2533] pt-2">
-                        <span className="text-[#8B949E]">Top 3 Downline Leaders</span>
-                        <span className="font-bold text-emerald-400">40 AIQX (40%)</span>
-                      </div>
-                      <div className="pl-3 text-[11px] text-[#8B949E] space-y-1">
-                        <div className="flex justify-between">
-                          <span>• Rank 1 (50%)</span>
-                          <span className="text-white font-bold">20 AIQX</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span>• Rank 2 (30%)</span>
-                          <span className="text-white font-bold">12 AIQX</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span>• Rank 3 (20%)</span>
-                          <span className="text-white font-bold">8 AIQX</span>
-                        </div>
-                      </div>
-                    </div>
-                    <p className="text-[11px] text-[#8B949E]">
-                      Trigger: When a slot at any level is full, a NEW slot of SAME LEVEL opens with SAME FEE. Level does NOT auto-upgrade.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* 5. Treasury Policy */}
-            {activeDocTab === 'treasury' && (
-              <div className="space-y-4">
-                <div className="border-b border-[#1E2533] pb-4">
-                  <h2 className="text-xl font-bold text-white">5. Protocol Treasury Wallet Policy</h2>
-                  <p className="text-xs text-[#8B949E] mt-1">
-                    Strict isolation of protocol operational reserve and zero admin control over user commissions.
-                  </p>
-                </div>
-
-                <div className="space-y-3 text-xs text-[#C9D1D9] leading-relaxed">
-                  <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/25 space-y-2">
-                    <span className="font-bold text-amber-400 uppercase text-[11px] tracking-wider block">
-                      STRICT ISOLATION &amp; ZERO-BURN POLICY
-                    </span>
-                    <p className="text-amber-200">
-                      The Protocol Treasury receives <strong>0 AIQX</strong> from new member joins. Treasury receives exactly <strong>10 AIQX</strong> solely upon same-level slot recycling. All referral commissions (Direct 50, Indirect 30, Third Line 5) and downline leader rewards (40 AIQX) are distributed directly to community wallets.
-                    </p>
-                  </div>
-
-                  <div className="space-y-1">
-                    <span className="text-[#8B949E] text-[11px] font-mono">Immutable Treasury Address:</span>
-                    <div className="p-3 rounded-xl bg-[#0B0E14] border border-[#1A2230] flex items-center justify-between font-mono text-xs">
-                      <span className="text-white select-all">{OFFICIAL_TREASURY_WALLET}</span>
-                      <button
-                        onClick={() => handleCopy(OFFICIAL_TREASURY_WALLET, 'treasury')}
-                        className="p-1 hover:text-white text-[#8B949E] cursor-pointer"
-                        title="Copy Treasury Address"
-                      >
-                        {copiedKey === 'treasury' ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* 6. Crossover */}
-            {activeDocTab === 'crossover' && (
-              <div className="space-y-4">
-                <div className="border-b border-[#1E2533] pb-4">
-                  <h2 className="text-xl font-bold text-white">6. Upward Crossover &amp; 40 AIQX Downline Ranking</h2>
-                  <p className="text-xs text-[#8B949E] mt-1">
-                    Upward traversal mechanics and competitive 3-line leader compensation.
-                  </p>
-                </div>
-
-                <div className="space-y-3 text-xs text-[#C9D1D9] leading-relaxed">
-                  <div className="p-4 rounded-xl bg-[#0B0E14] border border-[#1A2230] space-y-2">
-                    <h4 className="text-xs font-bold text-white uppercase tracking-wider">Upward Crossover Mechanics</h4>
-                    <p className="text-[#8B949E]">
-                      If a downline member activates Level 2 (or higher) but their direct upline only has Level 1 active, all Level 2 income <strong className="text-white">CROSSOVERS</strong> to the nearest qualified upline in the tree who has that level unlocked. The amount traverses upward until it finds an active level holder. Upline must open that level to earn.
-                    </p>
-                  </div>
-
-                  <div className="p-4 rounded-xl bg-[#0B0E14] border border-[#1A2230] space-y-2">
-                    <h4 className="text-xs font-bold text-white uppercase tracking-wider">40 AIQX Downline Leader Engine</h4>
-                    <p className="text-[#8B949E]">
-                      Upon every slot recycling (100 AIQX), 40 AIQX is allocated to the Top 3 Leaders in the user's OWN downline:
-                    </p>
-                    <ul className="list-disc pl-5 space-y-1 text-[#8B949E]">
-                      <li><strong className="text-white">Scoring Metric</strong>: Total members in their 3 lines (Direct + Indirect + Third). Higher team count = higher rank.</li>
-                      <li><strong className="text-white">Rank 1 (50%)</strong>: 20 AIQX paid atomically on Solana.</li>
-                      <li><strong className="text-white">Rank 2 (30%)</strong>: 12 AIQX paid atomically on Solana.</li>
-                      <li><strong className="text-white">Rank 3 (20%)</strong>: 8 AIQX paid atomically on Solana.</li>
-                      <li><strong className="text-white">Zero Burn Fallback</strong>: If 3 downline lines are incomplete, rewards go to active members bringing users. No AIQX is ever burned.</li>
-                    </ul>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* 7. Contribute to Earn */}
-            {activeDocTab === 'contribute' && (
-              <div className="space-y-4">
-                <div className="border-b border-[#1E2533] pb-4">
-                  <h2 className="text-xl font-bold text-white">7. Contribute to Earn Program</h2>
-                  <p className="text-xs text-[#8B949E] mt-1">
-                    Decentralized community task verification and adoption grants.
-                  </p>
-                </div>
-
-                <div className="space-y-3 text-xs text-[#C9D1D9] leading-relaxed">
-                  <p>
-                    Members can actively contribute to the growth and liquidity of the AIQX ecosystem by executing verified adoption tasks:
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                    <div className="p-3.5 rounded-xl bg-[#0B0E14] border border-[#1A2230] space-y-1">
-                      <div className="font-bold text-white">Community Marketing</div>
-                      <p className="text-[#8B949E] text-[11px]">Creating educational video tutorials, X threads, and articles.</p>
-                    </div>
-                    <div className="p-3.5 rounded-xl bg-[#0B0E14] border border-[#1A2230] space-y-1">
-                      <div className="font-bold text-white">Liquidity Provisioning</div>
-                      <p className="text-[#8B949E] text-[11px]">Providing SOL/AIQX pool liquidity on Raydium AMM.</p>
-                    </div>
-                  </div>
-                  {onNavigateToContribute && (
-                    <button
-                      onClick={onNavigateToContribute}
-                      className="mt-3 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer transition-colors"
-                    >
-                      Submit Contribution Proof →
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* 8. Smart Contract & Audit */}
-            {activeDocTab === 'contracts' && (
-              <div className="space-y-4">
-                <div className="border-b border-[#1E2533] pb-4">
-                  <h2 className="text-xl font-bold text-white">8. Smart Contract &amp; SPL Token Audit</h2>
-                  <p className="text-xs text-[#8B949E] mt-1">
-                    On-chain cryptographic security and verifiable parameters.
-                  </p>
-                </div>
-
-                <div className="space-y-3 text-xs text-[#C9D1D9] leading-relaxed">
-                  <div className="p-4 rounded-xl bg-[#0B0E14] border border-[#1A2230] space-y-3">
-                    <div className="flex items-center justify-between border-b border-[#1E2533] pb-2">
-                      <span className="text-[#8B949E]">Token Standard</span>
-                      <span className="font-mono font-bold text-white">SPL Token (Solana)</span>
-                    </div>
-                    <div className="flex items-center justify-between border-b border-[#1E2533] pb-2">
-                      <span className="text-[#8B949E]">Mint Address</span>
-                      <a
-                        href={getExplorerUrl(OFFICIAL_AIQX_MINT, 'address', 'mainnet-beta')}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="font-mono text-blue-400 hover:underline flex items-center space-x-1"
-                      >
-                        <span className="truncate max-w-[200px]">{OFFICIAL_AIQX_MINT}</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    </div>
-                    <div className="flex items-center justify-between border-b border-[#1E2533] pb-2">
-                      <span className="text-[#8B949E]">Total Fixed Supply</span>
-                      <span className="font-mono font-bold text-white">4,500,000 AIQX</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-[#8B949E]">Mint Authority</span>
-                      <span className="font-mono text-emerald-400 font-bold">Revoked / Immutable</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
+        {/* Column 3: Sticky Right "On this page" TOC */}
+        <aside className="hidden xl:block sticky top-24 space-y-6 text-xs">
+          <div className="space-y-2.5">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#6E7681]">
+              On this page
+            </div>
+            <ul className="space-y-2 border-l border-[#1E2533] pl-3.5">
+              {currentDoc.toc.map((heading, idx) => (
+                <li
+                  key={heading}
+                  className={idx === 0 ? 'text-[#F5A623] font-medium' : 'text-[#8B949E]'}
+                >
+                  {heading}
+                </li>
+              ))}
+            </ul>
           </div>
-        </div>
+
+          <div className="pt-5 border-t border-[#1E2533] space-y-2">
+            <div className="text-[11px] text-[#6E7681]">Token Mint</div>
+            <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-[#C9D1D9]">
+              <span>{formatAddress(OFFICIAL_AIQX_MINT, 4)}</span>
+              <CopyButton value={OFFICIAL_AIQX_MINT} />
+            </div>
+          </div>
+        </aside>
       </div>
     </div>
   );

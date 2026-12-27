@@ -307,18 +307,115 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
 
     const allUsers = await db.getAllUsers();
     const userMap = new Map<number, UserRecord>();
+    const walletToUser = new Map<string, UserRecord>();
     for (const u of allUsers) {
       if (u.id != null) userMap.set(u.id, u);
+      walletToUser.set(u.wallet, u);
     }
 
-    const userEarnings = await db.getUserEarnings(user.wallet);
+    const [allEarnings, allSystemPool] = await Promise.all([
+      db.getAllEarnings(),
+      db.getAllSystemPoolRecords(),
+    ]);
+    const userEarnings = allEarnings.filter((e) => e.wallet === user.wallet);
     const levelEarnings = userEarnings.filter((e) => e.level === targetLevel);
     const totalEarnedOnLevel = levelEarnings.reduce((acc, cur) => acc + (cur.amount || 0), 0);
+
+    const roleForCategory = (e: { category: string; notes?: string }): string => {
+      switch (e.category) {
+        case 'l1_reward':
+          return 'Direct';
+        case 'l2_reward':
+          return '2nd Line';
+        case 'l3_reward':
+          return '3rd Line';
+        case 'crossover_split':
+          return 'Pass-up';
+        case 'upline_recycle':
+          return 'Upline';
+        case 'downline_leader_reward': {
+          const rankMatch = e.notes?.match(/Rank\s+(\d)/i);
+          return rankMatch ? `Rank ${rankMatch[1]}` : 'Leader';
+        }
+        case 'slot_fee_treasury':
+          return 'Treasury';
+        default:
+          return 'Reward';
+      }
+    };
+
+    const buildTraceLegsForSignature = (txSig: string, fallbackBase: number) => {
+      const sigEarnings = allEarnings.filter((e) => e.transactionSignature === txSig);
+      const sigPools = allSystemPool.filter((p) => p.transactionSignature === txSig);
+
+      const legs: Array<{
+        recipientId: number | null;
+        recipientWallet: string | null;
+        recipientType: 'member' | 'treasury' | 'pool';
+        role: string;
+        amount: number;
+        percentage: number;
+      }> = [];
+
+      for (const e of sigEarnings) {
+        const recUser = walletToUser.get(e.wallet);
+        const isTreasury = e.category === 'slot_fee_treasury' || e.wallet === '2SSHcFVHfiCdxYUyBwBWzULaAjQbixujKZCSKwwT8n1o';
+        legs.push({
+          recipientId: isTreasury ? null : (recUser?.id ?? null),
+          recipientWallet: e.wallet,
+          recipientType: isTreasury ? 'treasury' : 'member',
+          role: roleForCategory(e),
+          amount: Number(e.amount) || 0,
+          percentage: 0,
+        });
+      }
+
+      for (const p of sigPools) {
+        if (Number(p.fixedAmount) > 0) {
+          legs.push({
+            recipientId: null,
+            recipientWallet: null,
+            recipientType: 'pool',
+            role: 'Tier Pool',
+            amount: Number(p.fixedAmount),
+            percentage: 0,
+          });
+        }
+        if (Number(p.l2ReserveAmount) > 0) {
+          legs.push({
+            recipientId: null,
+            recipientWallet: null,
+            recipientType: 'pool',
+            role: '2nd Line Reserve',
+            amount: Number(p.l2ReserveAmount),
+            percentage: 0,
+          });
+        }
+        if (Number(p.l3ReserveAmount) > 0) {
+          legs.push({
+            recipientId: null,
+            recipientWallet: null,
+            recipientType: 'pool',
+            role: '3rd Line Reserve',
+            amount: Number(p.l3ReserveAmount),
+            percentage: 0,
+          });
+        }
+      }
+
+      const legsSum = legs.reduce((s, l) => s + l.amount, 0);
+      const denom = Math.max(legsSum, fallbackBase, 1);
+      for (const l of legs) {
+        l.percentage = Math.round((l.amount / denom) * 100);
+      }
+
+      return { legs, totalAmount: legsSum };
+    };
 
     // Build occupant list
     const occupants: any[] = [];
     const occupantIds = slotRecord.occupantIds || [];
-    
+
     // Find active downlines
     const activeDownlines = allUsers.filter(
       (u) => (u.sponsorId === user.id || u.matrixParentId === user.id) && (u.activeLevels?.includes(targetLevel))
@@ -346,6 +443,9 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
         placementType = 'reinvest';
       }
 
+      const txSig = matchEarning?.transactionSignature || occupantUser?.joinSignature || 'tx_spl_onchain';
+      const trace = buildTraceLegsForSignature(txSig, cfg.totalPackageFee);
+
       occupants.push({
         position: idx + 1,
         userId: occId,
@@ -355,9 +455,69 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
         placementType,
         rewardEarned: matchEarning ? matchEarning.amount : isDirect ? cfg.directReward : cfg.indirectReward,
         timestamp: matchEarning?.timestamp || occupantUser?.joinTime || new Date().toISOString(),
-        txSignature: matchEarning?.transactionSignature || occupantUser?.joinSignature || 'tx_spl_onchain',
+        txSignature: txSig,
+        activeLevels: Array.isArray(occupantUser?.activeLevels) ? occupantUser.activeLevels : [],
+        payoutTrace: trace.legs,
+        payoutTraceTotal: trace.totalAmount,
       });
     });
+
+    // Build complete trace events for every joining, pass-up, and recycle touching this member on targetLevel
+    const relevantSigs = new Set<string>();
+    for (const e of allEarnings) {
+      const touchesMember =
+        e.wallet === user.wallet ||
+        e.sourceWallet === user.wallet ||
+        occupants.some((o) => o.wallet === e.sourceWallet);
+      if (!touchesMember || !e.transactionSignature) continue;
+
+      const matchesLevel =
+        e.level === targetLevel ||
+        (targetLevel === 1 &&
+          (e.category === 'l2_reward' || e.category === 'l3_reward') &&
+          allEarnings.some(
+            (x) =>
+              x.transactionSignature === e.transactionSignature &&
+              x.level === 1 &&
+              x.category === 'l1_reward'
+          ));
+      if (matchesLevel) relevantSigs.add(e.transactionSignature);
+    }
+
+    const traceEvents = Array.from(relevantSigs)
+      .map((sig) => {
+        const sigEarnings = allEarnings.filter((e) => e.transactionSignature === sig);
+        const primary = sigEarnings[0];
+        if (!primary) return null;
+
+        const sourceUser = walletToUser.get(primary.sourceWallet);
+        const isRecycle = sigEarnings.some(
+          (e) =>
+            e.category === 'upline_recycle' ||
+            e.category === 'downline_leader_reward' ||
+            e.category === 'slot_fee_treasury'
+        );
+        const isCrossover = sigEarnings.some((e) => e.category === 'crossover_split');
+        const userReceived = sigEarnings
+          .filter((e) => e.wallet === user.wallet)
+          .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+        const trace = buildTraceLegsForSignature(sig, cfg.totalPackageFee);
+
+        return {
+          id: sig,
+          txSignature: sig,
+          eventType: isRecycle ? 'recycle' : isCrossover ? 'crossover' : 'join',
+          sourceUserId: primary.sourceUserId ?? sourceUser?.id ?? null,
+          sourceWallet: primary.sourceWallet,
+          sourceActiveLevels: Array.isArray(sourceUser?.activeLevels) ? sourceUser.activeLevels : [],
+          timestamp: primary.timestamp,
+          userReceived,
+          totalAmount: trace.totalAmount,
+          legs: trace.legs,
+        };
+      })
+      .filter((ev): ev is NonNullable<typeof ev> => Boolean(ev))
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 
     const filledCount = Math.min(occupants.length, cfg.slots);
     const completedCycles = slotRecord.completedCycles || (filledCount >= cfg.slots ? 1 : 0);
@@ -430,6 +590,7 @@ app.get('/api/matrix/slot-detail', async (req: Request, res: Response) => {
         treasuryWallet: TREASURY_WALLET,
         slotActivationFee: cfg.slotActivationFee,
       },
+      traceEvents,
       uplines: {
         upline1,
         upline2,
@@ -586,6 +747,39 @@ app.post('/api/matrix/activate-level', async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     console.error('[API /matrix/activate-level] Error:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// API: Direct Matrix Slot Upgrade (Handles UI & Preview slot upgrades)
+app.post('/api/matrix/upgrade-level', async (req: Request, res: Response) => {
+  try {
+    const { wallet, level } = req.body;
+    const targetLevel = Number(level);
+
+    if (!wallet) {
+      return res.status(400).json({ success: false, error: 'Wallet or Member ID is required' });
+    }
+    if (!targetLevel || targetLevel < 1 || targetLevel > 12) {
+      return res.status(400).json({ success: false, error: 'Slot must be between 1 and 12' });
+    }
+
+    const user = await db.getUserByWalletOrId(wallet);
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'User wallet or ID not registered' });
+    }
+
+    if (user.activeLevels && user.activeLevels.includes(targetLevel)) {
+      return res.json({ success: true, message: `Level ${targetLevel} is already active`, user });
+    }
+
+    const updatedUser = await db.activateUserLevel(user.wallet, targetLevel);
+    res.json({
+      success: true,
+      message: `Level ${targetLevel} upgraded successfully`,
+      user: updatedUser,
+    });
+  } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
@@ -783,153 +977,508 @@ app.post('/api/contribute/submit', async (req: Request, res: Response) => {
   }
 });
 
-// Cache storage for GeckoTerminal rate limit mitigation (30-60s TTL)
+// Real Market Data Caching (prevents upstream throttling while never serving fake numbers)
+const SOL_MINT_ADDR = 'So11111111111111111111111111111111111111112';
+const DEFAULT_POOL_ADDR = 'tgebkH9eawFvAuajburyZUYfDVRgfpfLEkEa6ze3rwu';
+
 let poolCache: { data: any; timestamp: number } | null = null;
+let solPriceCache: { price: number; timestamp: number } | null = null;
+let tokenSupplyCache: { supply: number; timestamp: number } | null = null;
+let liquidityCache = new Map<string, { data: any[]; timestamp: number }>();
 const ohlcvCache = new Map<string, { data: any; timestamp: number }>();
+let geckoCooldownUntil = 0;
 let tradesCache: { data: any; timestamp: number } | null = null;
 
-// API: GeckoTerminal Pool Data with intelligent caching & fallback
-app.get('/api/market/pool', async (req: Request, res: Response) => {
+async function fetchJsonWithTimeout(url: string, init?: RequestInit, timeoutMs = 8000): Promise<globalThis.Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchRealSolPriceUsd(): Promise<number | null> {
   const now = Date.now();
-  if (poolCache && now - poolCache.timestamp < 30000) {
-    return res.json(poolCache.data);
+  if (solPriceCache && now - solPriceCache.timestamp < 30000) {
+    return solPriceCache.price;
   }
 
+  // Primary: Raydium v3 Mint Price API
   try {
-    const response = await fetch(
-      `https://api.geckoterminal.com/api/v2/networks/solana/tokens/${TOKEN_MINT}/pools`,
+    const r = await fetchJsonWithTimeout(
+      `https://api-v3.raydium.io/mint/price?mints=${SOL_MINT_ADDR}`,
       { headers: { Accept: 'application/json' } }
     );
-
-    if (response.ok) {
-      const json = await response.json();
-      if (json && json.data && json.data.length > 0) {
-        const primaryPool = json.data[0];
-        const attr = primaryPool.attributes;
-        const formatted = {
-          success: true,
-          source: 'geckoterminal',
-          poolAddress: attr.address || primaryPool.id.replace('solana_', ''),
-          name: attr.name || 'AIQX / SOL',
-          baseTokenPriceUsd: parseFloat(attr.base_token_price_usd) || 0.0002613,
-          baseTokenPriceSol: parseFloat(attr.base_token_price_native_currency) || 0.0000026115,
-          solPriceUsd: parseFloat(attr.quote_token_price_usd) || 101.44,
-          aiqxPerSol: parseFloat(attr.quote_token_price_base_token) || 382921.79,
-          fdvUsd: parseFloat(attr.fdv_usd) || 1190.28,
-          reserveUsd: parseFloat(attr.reserve_in_usd) || 774.85,
-          priceChange24h: parseFloat(attr.price_change_percentage?.h24 || '0'),
-          volume24hUsd: parseFloat(attr.volume_usd?.h24 || '0'),
-          timestamp: now,
-        };
-        poolCache = { data: formatted, timestamp: now };
-        return res.json(formatted);
+    if (r.ok) {
+      const json = await r.json();
+      const val = parseFloat(json?.data?.[SOL_MINT_ADDR]);
+      if (Number.isFinite(val) && val > 0) {
+        solPriceCache = { price: val, timestamp: now };
+        return val;
       }
     }
   } catch (err) {
-    console.warn('[API /market/pool] Error fetching GeckoTerminal:', err);
+    console.warn('[fetchRealSolPriceUsd] Raydium error:', err);
   }
 
+  // Secondary: Jupiter v3 Price API
+  try {
+    const r = await fetchJsonWithTimeout(
+      `https://lite-api.jup.ag/price/v3?ids=${SOL_MINT_ADDR}`,
+      { headers: { Accept: 'application/json' } }
+    );
+    if (r.ok) {
+      const json = await r.json();
+      const val = Number(json?.[SOL_MINT_ADDR]?.usdPrice);
+      if (Number.isFinite(val) && val > 0) {
+        solPriceCache = { price: val, timestamp: now };
+        return val;
+      }
+    }
+  } catch (err) {
+    console.warn('[fetchRealSolPriceUsd] Jupiter error:', err);
+  }
+
+  // Tertiary: CoinGecko Simple Price
+  try {
+    const r = await fetchJsonWithTimeout(
+      'https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd',
+      { headers: { Accept: 'application/json' } }
+    );
+    if (r.ok) {
+      const json = await r.json();
+      const val = Number(json?.solana?.usd);
+      if (Number.isFinite(val) && val > 0) {
+        solPriceCache = { price: val, timestamp: now };
+        return val;
+      }
+    }
+  } catch (err) {
+    console.warn('[fetchRealSolPriceUsd] CoinGecko error:', err);
+  }
+
+  return solPriceCache?.price ?? null;
+}
+
+async function fetchRealTokenSupply(): Promise<number | null> {
+  const now = Date.now();
+  if (tokenSupplyCache && now - tokenSupplyCache.timestamp < 10 * 60 * 1000) {
+    return tokenSupplyCache.supply;
+  }
+
+  try {
+    const r = await fetchJsonWithTimeout(RPC_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'getTokenSupply',
+        params: [TOKEN_MINT],
+      }),
+    });
+    if (r.ok) {
+      const json = await r.json();
+      const uiAmount = Number(json?.result?.value?.uiAmount);
+      if (Number.isFinite(uiAmount) && uiAmount > 0) {
+        tokenSupplyCache = { supply: uiAmount, timestamp: now };
+        return uiAmount;
+      }
+    }
+  } catch (err) {
+    console.warn('[fetchRealTokenSupply] Solana RPC error:', err);
+  }
+
+  return tokenSupplyCache?.supply ?? null;
+}
+
+async function fetchRealLiquidityHistory(poolAddress: string): Promise<Array<{ time: number; liquidity: number }>> {
+  const now = Date.now();
+  const cached = liquidityCache.get(poolAddress);
+  if (cached && now - cached.timestamp < 5 * 60 * 1000) {
+    return cached.data;
+  }
+
+  try {
+    const r = await fetchJsonWithTimeout(
+      `https://api-v3.raydium.io/pools/line/liquidity?id=${encodeURIComponent(poolAddress)}`,
+      { headers: { Accept: 'application/json' } }
+    );
+    if (r.ok) {
+      const json = await r.json();
+      const line = json?.data?.line;
+      if (Array.isArray(line)) {
+        const cleaned = line
+          .map((p: any) => ({
+            time: Number(p?.time),
+            liquidity: Number(p?.liquidity),
+          }))
+          .filter((p: { time: number; liquidity: number }) => Number.isFinite(p.time) && Number.isFinite(p.liquidity))
+          .sort((a: { time: number }, b: { time: number }) => a.time - b.time);
+        liquidityCache.set(poolAddress, { data: cleaned, timestamp: now });
+        return cleaned;
+      }
+    }
+  } catch (err) {
+    console.warn('[fetchRealLiquidityHistory] Raydium error:', err);
+  }
+
+  return cached?.data ?? [];
+}
+
+// API: Real On-Chain Pool Data (Raydium v3 + Solana RPC + GeckoTerminal secondary)
+app.get('/api/market/pool', async (req: Request, res: Response) => {
+  const poolAddress = ((req.query.pool as string) || DEFAULT_POOL_ADDR).trim();
+  const now = Date.now();
+
+  if (poolCache && poolCache.data?.poolAddress === poolAddress && now - poolCache.timestamp < 20000) {
+    return res.json(poolCache.data);
+  }
+
+  // Primary: Raydium v3 Pool Info + Real SOL Price + Real On-Chain Token Supply
+  try {
+    const [poolRes, solPriceUsd, totalSupply] = await Promise.all([
+      fetchJsonWithTimeout(
+        `https://api-v3.raydium.io/pools/info/ids?ids=${encodeURIComponent(poolAddress)}`,
+        { headers: { Accept: 'application/json' } }
+      ),
+      fetchRealSolPriceUsd(),
+      fetchRealTokenSupply(),
+    ]);
+
+    if (poolRes.ok) {
+      const json = await poolRes.json();
+      const pool = Array.isArray(json?.data) ? json.data[0] : null;
+      if (pool && solPriceUsd && solPriceUsd > 0) {
+        const mintAIsSol = pool.mintA?.address === SOL_MINT_ADDR;
+        const mintAmountSol = Number(mintAIsSol ? pool.mintAmountA : pool.mintAmountB);
+        const mintAmountAiqx = Number(mintAIsSol ? pool.mintAmountB : pool.mintAmountA);
+        const rawPrice = Number(pool.price); // mintB per mintA
+
+        const aiqxPerSol = mintAIsSol
+          ? (Number.isFinite(rawPrice) && rawPrice > 0 ? rawPrice : mintAmountAiqx / mintAmountSol)
+          : (Number.isFinite(rawPrice) && rawPrice > 0 ? 1 / rawPrice : mintAmountAiqx / mintAmountSol);
+
+        if (Number.isFinite(aiqxPerSol) && aiqxPerSol > 0) {
+          const baseTokenPriceSol = 1 / aiqxPerSol;
+          const baseTokenPriceUsd = solPriceUsd / aiqxPerSol;
+          const reserveUsd = Number.isFinite(Number(pool.tvl)) ? Number(pool.tvl) : mintAmountSol * solPriceUsd * 2;
+          const volume24hUsd = Number.isFinite(Number(pool.day?.volume)) ? Number(pool.day.volume) : 0;
+          const fdvUsd = totalSupply ? totalSupply * baseTokenPriceUsd : null;
+          const feeRate = Number.isFinite(Number(pool.feeRate)) ? Number(pool.feeRate) : null;
+          const burnPercent = Number.isFinite(Number(pool.burnPercent)) ? Number(pool.burnPercent) : null;
+
+          // Only pull priceChange24h from GeckoTerminal if not in cooldown
+          let priceChange24h: number | null = null;
+          if (now >= geckoCooldownUntil) {
+            try {
+              const gtRes = await fetchJsonWithTimeout(
+                `https://api.geckoterminal.com/api/v2/networks/solana/pools/${encodeURIComponent(poolAddress)}`,
+                { headers: { Accept: 'application/json' } },
+                4000
+              );
+              if (gtRes.status === 429) {
+                geckoCooldownUntil = now + 90000;
+              } else if (gtRes.ok) {
+                const gtJson = await gtRes.json();
+                const h24 = gtJson?.data?.attributes?.price_change_percentage?.h24;
+                if (h24 !== undefined && h24 !== null && Number.isFinite(parseFloat(h24))) {
+                  priceChange24h = parseFloat(h24);
+                }
+              }
+            } catch {
+              // Optional enrichment only; leave null if unavailable
+            }
+          }
+
+          const formatted = {
+            success: true,
+            source: 'raydium',
+            poolAddress: pool.id || poolAddress,
+            name: 'AIQX / SOL',
+            baseTokenPriceUsd,
+            baseTokenPriceSol,
+            solPriceUsd,
+            aiqxPerSol,
+            fdvUsd,
+            reserveUsd,
+            priceChange24h,
+            volume24hUsd,
+            mintAmountSol: Number.isFinite(mintAmountSol) ? mintAmountSol : null,
+            mintAmountAiqx: Number.isFinite(mintAmountAiqx) ? mintAmountAiqx : null,
+            feeRate,
+            burnPercent,
+            totalSupply,
+            timestamp: now,
+          };
+          poolCache = { data: formatted, timestamp: now };
+          return res.json(formatted);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[API /market/pool] Raydium error:', err);
+  }
+
+  // Secondary: GeckoTerminal live endpoint (only if not in cooldown)
+  if (now >= geckoCooldownUntil) {
+    try {
+      const response = await fetchJsonWithTimeout(
+        `https://api.geckoterminal.com/api/v2/networks/solana/tokens/${TOKEN_MINT}/pools`,
+        { headers: { Accept: 'application/json' } }
+      );
+
+      if (response.status === 429) {
+        geckoCooldownUntil = now + 90000;
+      } else if (response.ok) {
+        const json = await response.json();
+        if (json?.data?.length > 0) {
+          const primaryPool = json.data[0];
+          const attr = primaryPool.attributes;
+          const baseTokenPriceUsd = parseFloat(attr.base_token_price_usd);
+          const baseTokenPriceSol = parseFloat(attr.base_token_price_native_currency);
+          const solPriceUsd = parseFloat(attr.quote_token_price_usd);
+          const aiqxPerSol = parseFloat(attr.quote_token_price_base_token);
+
+          if (Number.isFinite(baseTokenPriceUsd) && Number.isFinite(aiqxPerSol) && aiqxPerSol > 0) {
+            const formatted = {
+              success: true,
+              source: 'geckoterminal',
+              poolAddress: attr.address || primaryPool.id.replace('solana_', ''),
+              name: attr.name || 'AIQX / SOL',
+              baseTokenPriceUsd,
+              baseTokenPriceSol: Number.isFinite(baseTokenPriceSol) ? baseTokenPriceSol : 1 / aiqxPerSol,
+              solPriceUsd: Number.isFinite(solPriceUsd) ? solPriceUsd : 0,
+              aiqxPerSol,
+              fdvUsd: Number.isFinite(parseFloat(attr.fdv_usd)) ? parseFloat(attr.fdv_usd) : null,
+              reserveUsd: Number.isFinite(parseFloat(attr.reserve_in_usd)) ? parseFloat(attr.reserve_in_usd) : 0,
+              priceChange24h:
+                attr.price_change_percentage?.h24 !== undefined &&
+                Number.isFinite(parseFloat(attr.price_change_percentage.h24))
+                  ? parseFloat(attr.price_change_percentage.h24)
+                  : null,
+              volume24hUsd: Number.isFinite(parseFloat(attr.volume_usd?.h24)) ? parseFloat(attr.volume_usd.h24) : 0,
+              mintAmountSol: null,
+              mintAmountAiqx: null,
+              feeRate: null,
+              burnPercent: null,
+              totalSupply: null,
+              timestamp: now,
+            };
+            poolCache = { data: formatted, timestamp: now };
+            return res.json(formatted);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('[API /market/pool] GeckoTerminal error:', err);
+    }
+  }
+
+  // Last-known REAL cached data only (never fabricate fake numbers)
   if (poolCache) {
     return res.json({ ...poolCache.data, cached: true });
   }
 
-  const fallback = {
-    success: true,
-    source: 'verified_baseline',
-    poolAddress: 'tgebkH9eawFvAuajburyZUYfDVRgfpfLEkEa6ze3rwu',
-    name: 'AIQX / SOL',
-    baseTokenPriceUsd: 0.0002613,
-    baseTokenPriceSol: 0.0000026115,
-    solPriceUsd: 101.44,
-    aiqxPerSol: 382921.79,
-    fdvUsd: 1190.28,
-    reserveUsd: 774.85,
-    priceChange24h: 3.45,
-    volume24hUsd: 2840.0,
-    timestamp: now,
-  };
-  return res.json(fallback);
+  return res.status(503).json({
+    success: false,
+    error: 'Live market data temporarily unavailable. Please retry shortly.',
+  });
 });
 
-// API: GeckoTerminal OHLCV Candlesticks with caching
+// API: Real 30-day Raydium Liquidity History
+app.get('/api/market/liquidity-history', async (req: Request, res: Response) => {
+  const poolAddress = ((req.query.pool as string) || DEFAULT_POOL_ADDR).trim();
+  const points = await fetchRealLiquidityHistory(poolAddress);
+  if (points.length > 0) {
+    return res.json({
+      success: true,
+      source: 'raydium',
+      points,
+      timestamp: Date.now(),
+    });
+  }
+  return res.status(503).json({
+    success: false,
+    points: [],
+    error: 'Liquidity history unavailable.',
+  });
+});
+
+// API: Real OHLCV Chart Data (OKX Web3 DEX primary, GeckoTerminal secondary — NO synthetic fallback)
 app.get('/api/market/ohlcv', async (req: Request, res: Response) => {
-  const timeframe = (req.query.timeframe as string) || 'hour';
+  const timeframe = (req.query.timeframe as string) || 'day';
   const aggregate = (req.query.aggregate as string) || '1';
-  const limit = (req.query.limit as string) || '40';
-  const poolAddress = (req.query.pool as string) || 'tgebkH9eawFvAuajburyZUYfDVRgfpfLEkEa6ze3rwu';
-  const cacheKey = `${poolAddress}_${timeframe}_${aggregate}_${limit}`;
+  const limit = Math.min(300, Math.max(10, Number(req.query.limit) || 300));
+  const currency = (req.query.currency as string) === 'sol' ? 'sol' : 'usd';
+  const poolAddress = ((req.query.pool as string) || DEFAULT_POOL_ADDR).trim();
+  const tokenAddress = ((req.query.token as string) || TOKEN_MINT).trim();
+  const cacheKey = `okx_${tokenAddress}_${timeframe}_${aggregate}_${currency}_${limit}`;
 
   const now = Date.now();
   const cached = ohlcvCache.get(cacheKey);
-  if (cached && now - cached.timestamp < 30000) {
+  if (cached && now - cached.timestamp < 120000) {
     return res.json(cached.data);
   }
 
-  try {
-    const url = `https://api.geckoterminal.com/api/v2/networks/solana/pools/${poolAddress}/ohlcv/${timeframe}?aggregate=${aggregate}&limit=${limit}`;
-    const response = await fetch(url, { headers: { Accept: 'application/json' } });
+  // Map requested timeframe to OKX Web3 DEX bar values
+  const okxBarMap: Record<string, string> = {
+    'minute_1': '1m',
+    'minute_5': '5m',
+    'minute_15': '15m',
+    'hour_1': '1H',
+    'hour_4': '4H',
+    'day_1': '1D',
+    'week_1': '1W',
+  };
+  const okxBar = okxBarMap[`${timeframe}_${aggregate}`] || '1D';
 
-    if (response.ok) {
-      const json = await response.json();
-      if (json && json.data && json.data.attributes && Array.isArray(json.data.attributes.ohlcv_list)) {
-        const result = {
-          success: true,
-          source: 'geckoterminal',
-          ohlcv: json.data.attributes.ohlcv_list,
-          timestamp: now,
-        };
-        ohlcvCache.set(cacheKey, { data: result, timestamp: now });
-        return res.json(result);
+  // Primary: OKX Web3 DEX public candles API (chainIndex=501 for Solana, returns real on-chain USD trades)
+  try {
+    const [okxRes, solPriceUsd] = await Promise.all([
+      fetchJsonWithTimeout(
+        `https://web3.okx.com/api/v5/dex/market/candles?chainIndex=501&tokenContractAddress=${encodeURIComponent(tokenAddress)}&bar=${encodeURIComponent(okxBar)}&limit=${limit}`,
+        { headers: { Accept: 'application/json' } },
+        10000
+      ),
+      currency === 'sol' ? fetchRealSolPriceUsd() : Promise.resolve(1),
+    ]);
+
+    if (okxRes.ok && solPriceUsd && solPriceUsd > 0) {
+      const json = await okxRes.json();
+      const rows = json?.data;
+      if (json?.code === '0' && Array.isArray(rows) && rows.length > 0) {
+        const divisor = currency === 'sol' ? solPriceUsd : 1;
+        const ohlcvList: number[][] = [];
+
+        for (const row of rows) {
+          // OKX format: [tsMs, openUsd, highUsd, lowUsd, closeUsd, volToken, volUsd, confirm]
+          const tsSec = Math.floor(Number(row[0]) / 1000);
+          const open = Number(row[1]) / divisor;
+          const high = Number(row[2]) / divisor;
+          const low = Number(row[3]) / divisor;
+          const close = Number(row[4]) / divisor;
+          const volUsd = Number(row[6] || 0);
+          const volume = currency === 'sol' ? volUsd / divisor : volUsd;
+
+          if (
+            Number.isFinite(tsSec) &&
+            open > 0 &&
+            high > 0 &&
+            low > 0 &&
+            close > 0 &&
+            [open, high, low, close].every(Number.isFinite)
+          ) {
+            ohlcvList.push([tsSec, open, high, low, close, Math.max(0, volume)]);
+          }
+        }
+
+        if (ohlcvList.length > 0) {
+          ohlcvList.sort((a, b) => a[0] - b[0]);
+          const result = {
+            success: true,
+            source: 'okx_dex',
+            currency,
+            ohlcv: ohlcvList,
+            timestamp: now,
+          };
+          ohlcvCache.set(cacheKey, { data: result, timestamp: now });
+          return res.json(result);
+        }
       }
     }
   } catch (err) {
-    console.warn('[API /market/ohlcv] GeckoTerminal error:', err);
+    console.warn('[API /market/ohlcv] OKX Web3 DEX error:', err);
+  }
+
+  // Secondary: GeckoTerminal live endpoint with include_empty_intervals=true (only if not in cooldown)
+  if (now >= geckoCooldownUntil) {
+    try {
+      const url = `https://api.geckoterminal.com/api/v2/networks/solana/pools/${encodeURIComponent(poolAddress)}/ohlcv/${encodeURIComponent(timeframe)}?aggregate=${encodeURIComponent(aggregate)}&limit=${encodeURIComponent(limit)}&currency=${currency === 'sol' ? 'token' : 'usd'}&include_empty_intervals=true`;
+      const response = await fetchJsonWithTimeout(url, { headers: { Accept: 'application/json' } });
+
+      if (response.status === 429) {
+        geckoCooldownUntil = now + 90000;
+      } else if (response.ok) {
+        const json = await response.json();
+        const ohlcvList = json?.data?.attributes?.ohlcv_list;
+        if (Array.isArray(ohlcvList) && ohlcvList.length > 0) {
+          const result = {
+            success: true,
+            source: 'geckoterminal',
+            currency,
+            ohlcv: ohlcvList,
+            timestamp: now,
+          };
+          ohlcvCache.set(cacheKey, { data: result, timestamp: now });
+          return res.json(result);
+        }
+      }
+    } catch (err) {
+      console.warn('[API /market/ohlcv] GeckoTerminal error:', err);
+    }
   }
 
   if (cached) {
     return res.json({ ...cached.data, cached: true });
   }
 
-  res.json({
+  // Return real Raydium 30-day liquidity history alongside the honest unavailable status (never fake candles)
+  const liquidityHistory = await fetchRealLiquidityHistory(poolAddress);
+  return res.json({
     success: false,
-    source: 'fallback_synthetic',
-    error: 'Rate limit or network cooldown. Client synthetic renderer will provide smooth continuity.',
+    ohlcv: [],
+    liquidityHistory,
+    rateLimited: now < geckoCooldownUntil,
+    error: now < geckoCooldownUntil
+      ? 'Candle feed is temporarily rate-limited.'
+      : 'No candle data returned for this timeframe.',
   });
 });
 
-// API: Pool Trades
+// API: Real Pool Trades (never fabricates rows)
 app.get('/api/market/trades', async (req: Request, res: Response) => {
-  const poolAddress = (req.query.pool as string) || 'tgebkH9eawFvAuajburyZUYfDVRgfpfLEkEa6ze3rwu';
+  const poolAddress = ((req.query.pool as string) || DEFAULT_POOL_ADDR).trim();
   const now = Date.now();
-  if (tradesCache && now - tradesCache.timestamp < 20000) {
+  if (tradesCache && now - tradesCache.timestamp < 60000) {
     return res.json(tradesCache.data);
   }
 
-  try {
-    const response = await fetch(
-      `https://api.geckoterminal.com/api/v2/networks/solana/pools/${poolAddress}/trades`,
-      { headers: { Accept: 'application/json' } }
-    );
-    if (response.ok) {
-      const json = await response.json();
-      const trades = (json.data || []).map((t: any) => ({
-        id: t.id,
-        type: t.attributes?.kind || 'buy',
-        priceUsd: parseFloat(t.attributes?.price_in_usd || '0'),
-        volumeUsd: parseFloat(t.attributes?.volume_in_usd || '0'),
-        fromTokenAmount: parseFloat(t.attributes?.from_token_amount || '0'),
-        toTokenAmount: parseFloat(t.attributes?.to_token_amount || '0'),
-        txHash: t.attributes?.tx_hash || '',
-        timestamp: t.attributes?.block_timestamp || new Date().toISOString(),
-      }));
-      tradesCache = { data: { success: true, trades }, timestamp: now };
-      return res.json(tradesCache.data);
+  if (now >= geckoCooldownUntil) {
+    try {
+      const response = await fetchJsonWithTimeout(
+        `https://api.geckoterminal.com/api/v2/networks/solana/pools/${encodeURIComponent(poolAddress)}/trades`,
+        { headers: { Accept: 'application/json' } }
+      );
+      if (response.status === 429) {
+        geckoCooldownUntil = now + 90000;
+      } else if (response.ok) {
+        const json = await response.json();
+        const trades = (json.data || []).map((t: any) => ({
+          id: t.id,
+          type: t.attributes?.kind || 'buy',
+          priceUsd: parseFloat(t.attributes?.price_in_usd || '0'),
+          volumeUsd: parseFloat(t.attributes?.volume_in_usd || '0'),
+          fromTokenAmount: parseFloat(t.attributes?.from_token_amount || '0'),
+          toTokenAmount: parseFloat(t.attributes?.to_token_amount || '0'),
+          txHash: t.attributes?.tx_hash || '',
+          timestamp: t.attributes?.block_timestamp || '',
+        }));
+        tradesCache = { data: { success: true, trades }, timestamp: now };
+        return res.json(tradesCache.data);
+      }
+    } catch (err) {
+      console.warn('[API /market/trades] Error:', err);
     }
-  } catch (err) {
-    console.warn('[API /market/trades] Error:', err);
   }
 
-  res.json({ success: true, trades: tradesCache?.data.trades || [] });
+  if (tradesCache) {
+    return res.json({ ...tradesCache.data, cached: true });
+  }
+
+  return res.json({ success: false, trades: [], error: 'Recent trades temporarily unavailable.' });
 });
 
 // API: Resolve Referral Hierarchy & Distribution (supports numeric ID like ?ref=2 and wallet)

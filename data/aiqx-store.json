@@ -1,5 +1,5 @@
 {
-  "nextUserId": 4,
+  "nextUserId": 10,
   "users": {
     "AiqxRoot11111111111111111111111111111111111": {
       "id": 1,
@@ -34,6 +34,20 @@
           "filledCount": 1,
           "occupantIds": [
             2
+          ],
+          "completedCycles": 0
+        },
+        "5": {
+          "level": 5,
+          "totalCapacity": 7,
+          "filledCount": 6,
+          "occupantIds": [
+            4,
+            5,
+            6,
+            7,
+            8,
+            9
           ],
           "completedCycles": 0
         }
@@ -91,6 +105,96 @@
           "occupantIds": [],
           "completedCycles": 0
         }
+      }
+    },
+    "User333333333333333333333333333333333333333": {
+      "id": 4,
+      "wallet": "User333333333333333333333333333333333333333",
+      "sponsorId": 1,
+      "matrixParentId": 1,
+      "upline1": "AiqxRoot11111111111111111111111111111111111",
+      "upline2": null,
+      "upline3": null,
+      "joinTime": "2026-12-20T09:10:00.000Z",
+      "joinSignature": "preview_sig_founder_member_4",
+      "activeLevels": [1, 2, 3, 4, 5],
+      "slotRecords": {
+        "5": { "level": 5, "totalCapacity": 7, "filledCount": 0, "occupantIds": [], "completedCycles": 0 }
+      }
+    },
+    "User444444444444444444444444444444444444444": {
+      "id": 5,
+      "wallet": "User444444444444444444444444444444444444444",
+      "sponsorId": 1,
+      "matrixParentId": 1,
+      "upline1": "AiqxRoot11111111111111111111111111111111111",
+      "upline2": null,
+      "upline3": null,
+      "joinTime": "2026-12-21T11:25:00.000Z",
+      "joinSignature": "preview_sig_founder_member_5",
+      "activeLevels": [1, 2, 3, 4, 5],
+      "slotRecords": {
+        "5": { "level": 5, "totalCapacity": 7, "filledCount": 0, "occupantIds": [], "completedCycles": 0 }
+      }
+    },
+    "User555555555555555555555555555555555555555": {
+      "id": 6,
+      "wallet": "User555555555555555555555555555555555555555",
+      "sponsorId": 1,
+      "matrixParentId": 1,
+      "upline1": "AiqxRoot11111111111111111111111111111111111",
+      "upline2": null,
+      "upline3": null,
+      "joinTime": "2026-12-22T14:40:00.000Z",
+      "joinSignature": "preview_sig_founder_member_6",
+      "activeLevels": [1, 2, 3, 4, 5],
+      "slotRecords": {
+        "5": { "level": 5, "totalCapacity": 7, "filledCount": 0, "occupantIds": [], "completedCycles": 0 }
+      }
+    },
+    "User666666666666666666666666666666666666666": {
+      "id": 7,
+      "wallet": "User666666666666666666666666666666666666666",
+      "sponsorId": 1,
+      "matrixParentId": 1,
+      "upline1": "AiqxRoot11111111111111111111111111111111111",
+      "upline2": null,
+      "upline3": null,
+      "joinTime": "2026-12-23T16:15:00.000Z",
+      "joinSignature": "preview_sig_founder_member_7",
+      "activeLevels": [1, 2, 3, 4, 5],
+      "slotRecords": {
+        "5": { "level": 5, "totalCapacity": 7, "filledCount": 0, "occupantIds": [], "completedCycles": 0 }
+      }
+    },
+    "User777777777777777777777777777777777777777": {
+      "id": 8,
+      "wallet": "User777777777777777777777777777777777777777",
+      "sponsorId": 1,
+      "matrixParentId": 1,
+      "upline1": "AiqxRoot11111111111111111111111111111111111",
+      "upline2": null,
+      "upline3": null,
+      "joinTime": "2026-12-24T18:05:00.000Z",
+      "joinSignature": "preview_sig_founder_member_8",
+      "activeLevels": [1, 2, 3, 4, 5],
+      "slotRecords": {
+        "5": { "level": 5, "totalCapacity": 7, "filledCount": 0, "occupantIds": [], "completedCycles": 0 }
+      }
+    },
+    "User888888888888888888888888888888888888888": {
+      "id": 9,
+      "wallet": "User888888888888888888888888888888888888888",
+      "sponsorId": 1,
+      "matrixParentId": 1,
+      "upline1": "AiqxRoot11111111111111111111111111111111111",
+      "upline2": null,
+      "upline3": null,
+      "joinTime": "2026-12-25T20:30:00.000Z",
+      "joinSignature": "preview_sig_founder_member_9",
+      "activeLevels": [1, 2, 3, 4, 5],
+      "slotRecords": {
+        "5": { "level": 5, "totalCapacity": 7, "filledCount": 0, "occupantIds": [], "completedCycles": 0 }
       }
     }
   },
@@ -199,6 +303,72 @@
       "timestamp": "2026-11-03T17:00:19.493Z",
       "category": "downline_leader_reward",
       "notes": "Downline Leader Rank 3 Reward (8 AIQX) from Member #2 Slot Recycling"
+    },
+    {
+      "id": "preview_sig_founder_member_4_l1",
+      "wallet": "AiqxRoot11111111111111111111111111111111111",
+      "sourceWallet": "User333333333333333333333333333333333333333",
+      "sourceUserId": 4,
+      "level": 5,
+      "amount": 800,
+      "transactionSignature": "preview_sig_founder_member_4",
+      "timestamp": "2026-12-20T09:10:00.000Z",
+      "category": "l1_reward"
+    },
+    {
+      "id": "preview_sig_founder_member_5_l1",
+      "wallet": "AiqxRoot11111111111111111111111111111111111",
+      "sourceWallet": "User444444444444444444444444444444444444444",
+      "sourceUserId": 5,
+      "level": 5,
+      "amount": 800,
+      "transactionSignature": "preview_sig_founder_member_5",
+      "timestamp": "2026-12-21T11:25:00.000Z",
+      "category": "l1_reward"
+    },
+    {
+      "id": "preview_sig_founder_member_6_l1",
+      "wallet": "AiqxRoot11111111111111111111111111111111111",
+      "sourceWallet": "User555555555555555555555555555555555555555",
+      "sourceUserId": 6,
+      "level": 5,
+      "amount": 800,
+      "transactionSignature": "preview_sig_founder_member_6",
+      "timestamp": "2026-12-22T14:40:00.000Z",
+      "category": "l1_reward"
+    },
+    {
+      "id": "preview_sig_founder_member_7_l1",
+      "wallet": "AiqxRoot11111111111111111111111111111111111",
+      "sourceWallet": "User666666666666666666666666666666666666666",
+      "sourceUserId": 7,
+      "level": 5,
+      "amount": 800,
+      "transactionSignature": "preview_sig_founder_member_7",
+      "timestamp": "2026-12-23T16:15:00.000Z",
+      "category": "l1_reward"
+    },
+    {
+      "id": "preview_sig_founder_member_8_l1",
+      "wallet": "AiqxRoot11111111111111111111111111111111111",
+      "sourceWallet": "User777777777777777777777777777777777777777",
+      "sourceUserId": 8,
+      "level": 5,
+      "amount": 800,
+      "transactionSignature": "preview_sig_founder_member_8",
+      "timestamp": "2026-12-24T18:05:00.000Z",
+      "category": "l1_reward"
+    },
+    {
+      "id": "preview_sig_founder_member_9_l1",
+      "wallet": "AiqxRoot11111111111111111111111111111111111",
+      "sourceWallet": "User888888888888888888888888888888888888888",
+      "sourceUserId": 9,
+      "level": 5,
+      "amount": 800,
+      "transactionSignature": "preview_sig_founder_member_9",
+      "timestamp": "2026-12-25T20:30:00.000Z",
+      "category": "l1_reward"
     }
   ],
   "systemPool": [

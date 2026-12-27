@@ -4,19 +4,19 @@ import {
   parseGeckoOhlcv,
   calculateChartBounds,
   calculateSwapQuote,
-  generateSyntheticHistory,
-  enrichCandleSeries,
+  EMPTY_POOL_METRICS,
 } from './marketData';
 
-test('enrichCandleSeries expands sparse candles to target count', () => {
-  const sparse = [
-    { timestamp: 1700003600, open: 0.00025, high: 0.00028, low: 0.00024, close: 0.00027, volume: 500, isUp: true }
-  ];
-  const enriched = enrichCandleSeries(sparse, 20, 3600);
-  assert.equal(enriched.length, 20);
-  // Last element must be the real live candle
-  assert.equal(enriched[enriched.length - 1].timestamp, 1700003600);
-  assert.equal(enriched[enriched.length - 1].close, 0.00027);
+test('EMPTY_POOL_METRICS contains no fake market values and marks loaded as false', () => {
+  assert.equal(EMPTY_POOL_METRICS.loaded, false);
+  assert.equal(EMPTY_POOL_METRICS.baseTokenPriceUsd, 0);
+  assert.equal(EMPTY_POOL_METRICS.solPriceUsd, 0);
+  assert.equal(EMPTY_POOL_METRICS.aiqxPerSol, 0);
+  assert.equal(EMPTY_POOL_METRICS.reserveUsd, 0);
+  assert.equal(EMPTY_POOL_METRICS.volume24hUsd, 0);
+  assert.equal(EMPTY_POOL_METRICS.fdvUsd, null);
+  assert.equal(EMPTY_POOL_METRICS.priceChange24h, null);
+  assert.equal(EMPTY_POOL_METRICS.totalSupply, null);
 });
 
 test('parseGeckoOhlcv sorts candles ascending and assigns isUp accurately', () => {
@@ -71,14 +71,26 @@ test('calculateSwapQuote computes buy and sell amounts with slippage deduction',
   assert.equal(sellQuote.minReceived, 0.98); // 1 * 0.98
 });
 
-test('generateSyntheticHistory generates valid candle sequences', () => {
-  const candles = generateSyntheticHistory(0.00026, 20, 3600);
-  assert.equal(candles.length, 20);
-  assert.ok(candles[0].timestamp < candles[19].timestamp);
-  for (const c of candles) {
-    assert.ok(c.high >= c.low);
-    assert.ok(c.high >= Math.max(c.open, c.close));
-    assert.ok(c.low <= Math.min(c.open, c.close));
-    assert.ok(c.volume > 0);
-  }
+test('calculateSwapQuote uses constant-product CPMM formula when real reserves are provided', () => {
+  const reserveSol = 4;
+  const reserveAiqx = 1_600_000;
+  const feeRate = 0.015;
+  const rate = reserveAiqx / reserveSol;
+
+  const quote = calculateSwapQuote({
+    amountIn: 1,
+    mode: 'buy',
+    aiqxPerSol: rate,
+    slippagePct: 1,
+    reserveSol,
+    reserveAiqx,
+    feeRate,
+  });
+
+  const amountInAfterFee = 1 * (1 - feeRate);
+  const expectedOut = (reserveAiqx * amountInAfterFee) / (reserveSol + amountInAfterFee);
+  assert.equal(quote.feePaid, 0.015);
+  assert.ok(Math.abs(quote.amountOut - expectedOut) < 1e-6);
+  assert.ok(Math.abs(quote.minReceived - expectedOut * 0.99) < 1e-6);
+  assert.ok(quote.estimatedPriceImpactPct > 15);
 });
