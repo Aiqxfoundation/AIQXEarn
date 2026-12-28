@@ -1,5 +1,5 @@
 import React, { FC } from 'react';
-import { AlertCircle, RefreshCw, ArrowLeft } from 'lucide-react';
+import { AlertCircle, RefreshCw } from 'lucide-react';
 import { RealCandlestickChart } from './RealCandlestickChart';
 import { RealSwapTerminal } from './RealSwapTerminal';
 import { PoolMetrics } from '../lib/marketData';
@@ -30,7 +30,6 @@ export const DexTerminalPage: FC<DexTerminalPageProps> = ({
   aiqxBalance,
   onRefreshPool,
   onRefreshBalances,
-  onBack,
 }) => {
   const hasLivePrice = poolMetrics.loaded && poolMetrics.baseTokenPriceUsd > 0;
   const priceChange =
@@ -61,18 +60,8 @@ export const DexTerminalPage: FC<DexTerminalPageProps> = ({
         </div>
       )}
 
-      {/* Minimal Token Header: Back + AIQX + Live Price */}
+      {/* Minimal Token Header: AIQX + Live Price */}
       <div className="flex items-center gap-3 px-0.5">
-        {onBack && (
-          <button
-            type="button"
-            onClick={onBack}
-            aria-label="Back to Home"
-            className="w-8 h-8 rounded-lg bg-[#11161E] hover:bg-[#171D27] border border-[#1E2533] text-[#8B949E] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </button>
-        )}
         <img
           src="/aiqx-logo.png"
           alt="AIQX"

@@ -180,23 +180,207 @@ app.get('/api/config', (req: Request, res: Response) => {
   });
 });
 
-// API: Global Platform Stats
+// API: Global Platform Stats (short 5s cache keeps live stats instant under bursts)
+let platformStatsCache: { data: any; timestamp: number } | null = null;
+
 app.get('/api/stats', async (req: Request, res: Response) => {
   try {
-    const stats = await db.getGlobalStats();
-    res.json({
+    const force = req.query.refresh === '1';
+    const now = Date.now();
+    if (!force && platformStatsCache && now - platformStatsCache.timestamp < 5_000) {
+      return res.json(platformStatsCache.data);
+    }
+
+    const [stats, allUsers, allEarnings] = await Promise.all([
+      db.getGlobalStats(),
+      db.getAllUsers(),
+      db.getAllEarnings(),
+    ]);
+
+    const tierCounts: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    let totalRecycles = 0;
+    let latestJoinTs = 0;
+    let latestJoinAt: string | null = null;
+    let latestJoinMemberId: number | null = null;
+    let joinsLast24h = 0;
+    const cutoff24h = now - 24 * 60 * 60 * 1000;
+    const txSigs = new Set<string>();
+
+    for (const u of allUsers) {
+      const levels = Array.isArray(u.activeLevels) ? u.activeLevels : [1];
+      for (const lvl of levels) {
+        if (lvl >= 1 && lvl <= 5) {
+          tierCounts[lvl] = (tierCounts[lvl] || 0) + 1;
+        }
+      }
+      if (u.slotRecords && typeof u.slotRecords === 'object') {
+        for (const key of Object.keys(u.slotRecords)) {
+          const rec = (u.slotRecords as Record<string, any>)[key];
+          if (rec && Number.isFinite(Number(rec.completedCycles))) {
+            totalRecycles += Math.max(0, Number(rec.completedCycles));
+          }
+        }
+      }
+      const isGenesis = u.id === OWNER_ROOT_ID || u.joinSignature === 'GENESIS_BOOTSTRAP_INITIAL_SIGNATURE';
+      if (u.joinSignature && u.joinSignature !== 'GENESIS_BOOTSTRAP_INITIAL_SIGNATURE') {
+        txSigs.add(u.joinSignature);
+      }
+      if (!isGenesis) {
+        const ts = u.joinTime ? new Date(u.joinTime).getTime() : 0;
+        if (Number.isFinite(ts) && ts > 0) {
+          if (ts >= cutoff24h) joinsLast24h += 1;
+          if (ts > latestJoinTs) {
+            latestJoinTs = ts;
+            latestJoinAt = u.joinTime || null;
+            latestJoinMemberId = u.id || null;
+          }
+        }
+      }
+    }
+
+    const payoutBreakdown = {
+      direct: 0,
+      l2: 0,
+      l3: 0,
+      passup: 0,
+      recycle: 0,
+      leader: 0,
+      grant: 0,
+    };
+    let totalPassups = 0;
+    let totalPayoutCount = 0;
+
+    for (const e of allEarnings) {
+      if (e.category === 'system_fixed' || e.category === 'slot_fee_treasury') {
+        continue;
+      }
+      const amt = Number(e.amount) || 0;
+      totalPayoutCount += 1;
+      if (e.transactionSignature && e.transactionSignature !== 'GENESIS_BOOTSTRAP_INITIAL_SIGNATURE') {
+        txSigs.add(e.transactionSignature);
+      }
+
+      if (e.category === 'crossover_split') {
+        payoutBreakdown.passup += amt;
+        totalPassups += 1;
+      } else if (e.category === 'upline_recycle') {
+        payoutBreakdown.recycle += amt;
+      } else if (e.category === 'downline_leader_reward') {
+        payoutBreakdown.leader += amt;
+      } else if (e.category === 'contribution_grant') {
+        payoutBreakdown.grant += amt;
+      } else if (e.category === 'l1_reward' || (!e.category && e.level === 1)) {
+        payoutBreakdown.direct += amt;
+      } else if (e.category === 'l2_reward' || (!e.category && e.level === 2)) {
+        payoutBreakdown.l2 += amt;
+      } else if (e.category === 'l3_reward' || (!e.category && e.level === 3)) {
+        payoutBreakdown.l3 += amt;
+      }
+    }
+
+    const walletToId = new Map<string, number>();
+    for (const u of allUsers) {
+      if (u.wallet && u.id) walletToId.set(u.wallet, u.id);
+    }
+
+    const rawActivity: Array<{
+      id: string;
+      type: 'join' | 'direct' | 'l2' | 'l3' | 'passup' | 'recycle' | 'leader' | 'grant';
+      memberId: number | null;
+      wallet: string;
+      amount: number;
+      signature: string;
+      timestamp: string;
+      ts: number;
+    }> = [];
+
+    for (const u of allUsers) {
+      if (u.id === OWNER_ROOT_ID || u.joinSignature === 'GENESIS_BOOTSTRAP_INITIAL_SIGNATURE') {
+        continue;
+      }
+      const ts = u.joinTime ? new Date(u.joinTime).getTime() : 0;
+      rawActivity.push({
+        id: `join-${u.id}`,
+        type: 'join',
+        memberId: u.id || null,
+        wallet: maskOwnerWallet(u.wallet),
+        amount: 100,
+        signature: u.joinSignature || '',
+        timestamp: u.joinTime || '',
+        ts: Number.isFinite(ts) ? ts : 0,
+      });
+    }
+
+    for (const e of allEarnings) {
+      if (e.category === 'system_fixed' || e.category === 'slot_fee_treasury') {
+        continue;
+      }
+      const ts = e.timestamp ? new Date(e.timestamp).getTime() : 0;
+      let type: 'direct' | 'l2' | 'l3' | 'passup' | 'recycle' | 'leader' | 'grant' = 'direct';
+      if (e.category === 'crossover_split') type = 'passup';
+      else if (e.category === 'upline_recycle') type = 'recycle';
+      else if (e.category === 'downline_leader_reward') type = 'leader';
+      else if (e.category === 'contribution_grant') type = 'grant';
+      else if (e.category === 'l2_reward' || (!e.category && e.level === 2)) type = 'l2';
+      else if (e.category === 'l3_reward' || (!e.category && e.level === 3)) type = 'l3';
+
+      const srcId = e.sourceUserId || (e.sourceWallet ? walletToId.get(e.sourceWallet) || null : null);
+      rawActivity.push({
+        id: e.id || `${type}-${e.transactionSignature || ts}-${rawActivity.length}`,
+        type,
+        memberId: srcId,
+        wallet: maskOwnerWallet(e.sourceWallet || e.wallet),
+        amount: Number(e.amount) || 0,
+        signature: e.transactionSignature || '',
+        timestamp: e.timestamp || '',
+        ts: Number.isFinite(ts) ? ts : 0,
+      });
+    }
+
+    const recentActivity = rawActivity
+      .sort((a, b) => b.ts - a.ts)
+      .slice(0, 20)
+      .map(({ ts: _ts, ...item }) => item);
+
+    const tierNames: Record<number, string> = {
+      1: 'Starter',
+      2: 'Builder',
+      3: 'Leader',
+      4: 'Partner',
+      5: 'Founder',
+    };
+
+    const payload = {
       success: true,
       stats: {
         totalRegisteredUsers: stats.totalUsers,
         totalAiqxDistributed: stats.totalDistributed,
+        totalRecycles,
+        totalPassups,
+        totalPayoutCount,
+        totalTransactions: txSigs.size,
+        latestJoinAt,
+        latestJoinMemberId,
+        joinsLast24h,
+        activeTiers: [1, 2, 3, 4, 5].map((level) => ({
+          level,
+          name: tierNames[level],
+          count: tierCounts[level] || 0,
+        })),
+        payoutBreakdown,
+        recentActivity,
         totalSupply: 4500000,
         totalSlots: 5,
         totalLevels: 5,
         network: getSolanaNetwork() === 'mainnet-beta' ? 'Solana Mainnet' : 'Solana Devnet',
         systemPool: stats.systemPool,
         treasuryWallet: TREASURY_WALLET,
+        updatedAt: now,
       },
-    });
+    };
+
+    platformStatsCache = { data: payload, timestamp: now };
+    res.json(payload);
   } catch (error: any) {
     console.error('[API /stats] Error:', error);
     res.status(500).json({ success: false, error: error.message });

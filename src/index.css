@@ -2,8 +2,9 @@
 
 @layer base {
   html {
-    scrollbar-gutter: stable;
     overflow-x: clip;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
   }
 
   body {
@@ -11,6 +12,13 @@
     color: #e6edf3;
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     overflow-x: clip;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  * {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
   }
 
   code, pre, .font-mono {
@@ -85,18 +93,97 @@
   color: #f5a623 !important;
 }
 
-/* Custom delicate scrollbar */
+/* Hide visible scrollbars while keeping full scroll functionality */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  display: none;
+  width: 0;
+  height: 0;
 }
-::-webkit-scrollbar-track {
-  background: #0b0e11;
+
+@keyframes aiqx-signal {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
 }
-::-webkit-scrollbar-thumb {
-  background: #1e2533;
-  border-radius: 3px;
+
+@keyframes aiqx-dash-flow {
+  from { stroke-dashoffset: 64; }
+  to { stroke-dashoffset: 0; }
 }
-::-webkit-scrollbar-thumb:hover {
-  background: #2d3648;
+
+@keyframes aiqx-spin-slow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
+
+@keyframes aiqx-dawn-breathe {
+  0%, 100% { opacity: 0.78; transform: scaleY(1); }
+  50% { opacity: 1; transform: scaleY(1.06); }
+}
+
+@keyframes aiqx-mesh-ripple {
+  0% { transform: scale(0.15); opacity: 0.75; }
+  100% { transform: scale(1); opacity: 0; }
+}
+
+.aiqx-orbit-cw {
+  transform-origin: center;
+  transform-box: view-box;
+  animation: aiqx-spin-slow 72s linear infinite;
+}
+
+.aiqx-signal-pulse {
+  animation: aiqx-signal 4s ease-in-out infinite;
+}
+
+.aiqx-flow-line {
+  stroke-dasharray: 6 26;
+  animation: aiqx-dash-flow 3.6s linear infinite;
+}
+
+.aiqx-flow-line-slow {
+  stroke-dasharray: 5 27;
+  animation: aiqx-dash-flow 5.4s linear infinite;
+}
+
+.aiqx-dawn-breathe {
+  transform-origin: 600px 247px;
+  animation: aiqx-dawn-breathe 7.5s ease-in-out infinite;
+}
+
+.aiqx-mesh-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: aiqx-mesh-ripple 1.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.aiqx-dawn-mask {
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 11%, #000 89%, transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 11%, #000 89%, transparent 100%);
+}
+
+.aiqx-paused .aiqx-orbit-cw,
+.aiqx-paused .aiqx-signal-pulse,
+.aiqx-paused .aiqx-flow-line,
+.aiqx-paused .aiqx-flow-line-slow,
+.aiqx-paused .aiqx-dawn-breathe,
+.aiqx-paused .aiqx-mesh-ripple {
+  animation-play-state: paused;
+}
+
+.aiqx-cv-band {
+  content-visibility: auto;
+  contain-intrinsic-size: 1px 320px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aiqx-orbit-cw,
+  .aiqx-signal-pulse,
+  .aiqx-flow-line,
+  .aiqx-flow-line-slow,
+  .aiqx-dawn-breathe,
+  .aiqx-mesh-ripple {
+    animation: none;
+  }
+}
+
+

@@ -9,6 +9,7 @@ import { DexTerminalPage } from './components/DexTerminalPage';
 import { JoinSection } from './components/JoinSection';
 import { TokenGuideModal } from './components/TokenGuideModal';
 import { TotalTeamPicture } from './components/matrix/TotalTeamPicture';
+import { LandingHero } from './components/LandingHero';
 
 import { PublicKey } from '@solana/web3.js';
 import {
@@ -95,9 +96,9 @@ function AppContent() {
 
   const [initialRootCache] = useState<any>(() => getFastCache('user:1', 300_000));
   const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
-  const [activeTab, setActiveTabState] = useState<NavigationTab>('dashboard');
+  const [activeTab, setActiveTabState] = useState<NavigationTab>('landing');
   const [visitedTabs, setVisitedTabs] = useState<Set<NavigationTab>>(
-    () => new Set<NavigationTab>(['dashboard'])
+    () => new Set<NavigationTab>(['landing'])
   );
   const setActiveTab = useCallback((tab: NavigationTab) => {
     setVisitedTabs((prev) => {
@@ -126,6 +127,12 @@ function AppContent() {
   );
   const [isPoolLoading, setIsPoolLoading] = useState<boolean>(false);
   const [poolError, setPoolError] = useState<string | null>(null);
+  const [platformStats, setPlatformStats] = useState<{
+    totalRegisteredUsers: number;
+    totalAiqxDistributed: number;
+    totalSupply?: number;
+    network?: string;
+  } | null>(() => getFastCache<any>('platform:stats', 60_000)?.stats || null);
 
   // Connected User State
   const [isRegistered, setIsRegistered] = useState<boolean>(false);
@@ -233,11 +240,25 @@ function AppContent() {
     }
   }, []);
 
-  // Fetch Public Config (single-flight deduplicated)
+  // Fetch Public Config & Live Network Stats (single-flight deduplicated)
   const loadPlatformData = useCallback(async () => {
     try {
-      const { ok, data: configRes } = await dedupedFetchJson<AppConfig>('/api/config');
-      if (ok && configRes) setConfig(configRes);
+      const [configRes, statsRes] = await Promise.allSettled([
+        dedupedFetchJson<AppConfig>('/api/config'),
+        dedupedFetchJson<any>('/api/stats'),
+      ]);
+      if (configRes.status === 'fulfilled' && configRes.value.ok && configRes.value.data) {
+        setConfig(configRes.value.data);
+      }
+      if (
+        statsRes.status === 'fulfilled' &&
+        statsRes.value.ok &&
+        statsRes.value.data?.success &&
+        statsRes.value.data?.stats
+      ) {
+        setFastCache('platform:stats', statsRes.value.data, { persist: false });
+        setPlatformStats(statsRes.value.data.stats);
+      }
     } catch (err) {
       console.warn('Could not load config:', err);
     }
@@ -343,6 +364,7 @@ function AppContent() {
       );
       prefetchJson(`/api/team/picture/1?summary=1`, 'team:summary:1', false);
       prefetchJson('/api/token/details', 'token:details', true);
+      prefetchJson('/api/stats', 'platform:stats', false);
     }, 450);
 
     const interval = setInterval(() => {
@@ -555,6 +577,7 @@ function AppContent() {
     try {
       clearFastCacheByPrefix('user:');
       clearFastCacheByPrefix('slot:');
+      clearFastCacheByPrefix('platform:');
       const tasks: Promise<unknown>[] = [loadPlatformData(), loadPoolMetrics(), loadUserData(true)];
       if (displayUser?.id && (isPreviewMode || !userData)) {
         tasks.push(loadPreviewMember(String(displayUser.id), isPreviewMode, false));
@@ -585,6 +608,8 @@ function AppContent() {
         onClearPreview={handleClearPreview}
         accountKey={userData?.wallet || 'guest'}
         payoutHistory={userData ? earningsData.history : []}
+        poolMetrics={poolMetrics}
+        onRefreshPool={loadPoolMetrics}
       />
 
       {(notice || appError) && (
@@ -627,7 +652,13 @@ function AppContent() {
       )}
 
       {/* Clean Full-Width Main Viewport */}
-      <main className="flex-1 max-w-7xl w-full min-w-0 mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      <main
+        className={
+          activeTab === 'landing'
+            ? 'flex-1 w-full min-w-0'
+            : 'flex-1 max-w-7xl w-full min-w-0 mx-auto px-4 sm:px-6 lg:px-8 py-6'
+        }
+      >
         {(activeTab === 'dashboard' || activeTab === 'tiers') && !displayUser && (
           <div className="rounded-2xl bg-[#11161E] border border-[#1E2533] p-10 min-h-[520px] flex items-center justify-center text-center">
             {isLoadingMember ? (
@@ -650,6 +681,24 @@ function AppContent() {
                 </button>
               </div>
             )}
+          </div>
+        )}
+
+        {visitedTabs.has('landing') && (
+          <div className={activeTab === 'landing' ? '' : 'hidden'}>
+            <LandingHero
+              config={config}
+              isActive={activeTab === 'landing'}
+              onExploreClick={() => setActiveTab('dashboard')}
+              onDashboardClick={() => setActiveTab('dashboard')}
+              onDexClick={() => setActiveTab('terminal')}
+              onDocsClick={() => setActiveTab('docs')}
+              onTokenInfoClick={() => setActiveTab('token-info')}
+              onTierClick={(level) => {
+                setSelectedTierLevel(level);
+                setActiveTab('tiers');
+              }}
+            />
           </div>
         )}
 
@@ -804,7 +853,11 @@ function AppContent() {
       )}
 
       {/* Monumental Institutional Footer */}
-      <footer className="border-t border-[#1E2533] bg-[#0B0E11] py-12 sm:py-16 mt-auto">
+      <footer
+        className={`bg-[#0B0E11] py-14 sm:py-20 mt-auto ${
+          activeTab === 'landing' ? '' : 'border-t border-[#1E2533]'
+        }`}
+      >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col items-center justify-center text-center">
           <p className="text-3xl sm:text-5xl md:text-6xl font-extrabold tracking-[-0.03em] leading-none text-white select-none">
             AIQX <span className="text-[#F5A623]">FOUNDATION</span>
