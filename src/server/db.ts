@@ -1,12 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import {
   UserRecord,
   EarningsRecord,
   SystemPoolBreakdown,
   ContributionRecord,
-  OFFICIAL_TREASURY_WALLET,
   MATRIX_LEVELS_CONFIG,
 } from '../lib/referral-engine';
 import {
@@ -16,6 +14,7 @@ import {
   isOwnerWallet,
   enforceOwnerLevels,
 } from './owner';
+import { PostgresDatabase } from './postgres-db';
 
 export interface SystemPoolRecord {
   id: string;
@@ -503,317 +502,49 @@ class LocalFileDatabase implements AppDatabase {
   }
 }
 
-// Supabase Database Implementation with Matrix & Sequential ID Support
-class SupabaseDatabaseAdapter implements AppDatabase {
-  private client: SupabaseClient;
-  private localFallback: LocalFileDatabase;
-
-  constructor(url: string, key: string) {
-    this.client = createClient(url, key);
-    this.localFallback = new LocalFileDatabase();
-  }
-
-  async getNextUserId(): Promise<number> {
-    try {
-      const { count } = await this.client.from('users').select('*', { count: 'exact', head: true });
-      return (count || 0) + 1;
-    } catch {
-      return this.localFallback.getNextUserId();
-    }
-  }
-
-  async getUser(wallet: string): Promise<UserRecord | null> {
-    try {
-      const { data, error } = await this.client
-        .from('users')
-        .select('*')
-        .eq('wallet', wallet)
-        .maybeSingle();
-
-      if (error || !data) return this.localFallback.getUser(wallet);
-      const row: UserRecord = {
-        id: data.id,
-        wallet: data.wallet,
-        sponsorId: data.sponsor_id,
-        matrixParentId: data.matrix_parent_id,
-        upline1: data.upline1,
-        upline2: data.upline2,
-        upline3: data.upline3,
-        joinTime: data.join_time,
-        joinSignature: data.join_signature,
-        activeLevels: data.active_levels || [1],
-        slotRecords: data.slot_records,
-      };
-      return enforceOwnerLevels(row);
-    } catch {
-      return this.localFallback.getUser(wallet);
-    }
-  }
-
-  async getUserById(id: number): Promise<UserRecord | null> {
-    try {
-      const { data, error } = await this.client
-        .from('users')
-        .select('*')
-        .eq('id', id)
-        .maybeSingle();
-
-      if (error || !data) return this.localFallback.getUserById(id);
-      const row: UserRecord = {
-        id: data.id,
-        wallet: data.wallet,
-        sponsorId: data.sponsor_id,
-        matrixParentId: data.matrix_parent_id,
-        upline1: data.upline1,
-        upline2: data.upline2,
-        upline3: data.upline3,
-        joinTime: data.join_time,
-        joinSignature: data.join_signature,
-        activeLevels: data.active_levels || [1],
-        slotRecords: data.slot_records,
-      };
-      return enforceOwnerLevels(row);
-    } catch {
-      return this.localFallback.getUserById(id);
-    }
-  }
-
-  async getUserByWalletOrId(val: string | number): Promise<UserRecord | null> {
-    if (typeof val === 'number' || /^\d+$/.test(String(val))) {
-      return this.getUserById(Number(val));
-    }
-    return this.getUser(String(val));
-  }
-
-  async getAllUsers(): Promise<UserRecord[]> {
-    try {
-      const { data, error } = await this.client.from('users').select('*');
-      if (error || !data) return this.localFallback.getAllUsers();
-      return data.map((d) =>
-        enforceOwnerLevels({
-          id: d.id,
-          wallet: d.wallet,
-          sponsorId: d.sponsor_id,
-          matrixParentId: d.matrix_parent_id,
-          upline1: d.upline1,
-          upline2: d.upline2,
-          upline3: d.upline3,
-          joinTime: d.join_time,
-          joinSignature: d.join_signature,
-          activeLevels: d.active_levels || [1],
-          slotRecords: d.slot_records,
-        })
-      );
-    } catch {
-      return this.localFallback.getAllUsers();
-    }
-  }
-
-  async createUser(user: UserRecord): Promise<UserRecord> {
-    try {
-      if (!user.id) {
-        user.id = await this.getNextUserId();
-      }
-      const { error } = await this.client.from('users').insert({
-        id: user.id,
-        wallet: user.wallet,
-        sponsor_id: user.sponsorId,
-        matrix_parent_id: user.matrixParentId,
-        upline1: user.upline1,
-        upline2: user.upline2,
-        upline3: user.upline3,
-        join_time: user.joinTime,
-        join_signature: user.joinSignature,
-        active_levels: user.activeLevels || [1],
-      });
-      if (error) {
-        return this.localFallback.createUser(user);
-      }
-      return user;
-    } catch {
-      return this.localFallback.createUser(user);
-    }
-  }
-
-  async activateUserLevel(wallet: string, level: number): Promise<UserRecord> {
-    return this.localFallback.activateUserLevel(wallet, level);
-  }
-
-  async recycleSlot(wallet: string, level: number): Promise<{ user: UserRecord; cycle: number }> {
-    return this.localFallback.recycleSlot(wallet, level);
-  }
-
-  async isSignatureProcessed(signature: string): Promise<boolean> {
-    try {
-      const { data } = await this.client
-        .from('processed_transactions')
-        .select('signature')
-        .eq('signature', signature)
-        .maybeSingle();
-      return Boolean(data);
-    } catch {
-      return this.localFallback.isSignatureProcessed(signature);
-    }
-  }
-
-  async recordProcessedTransaction(record: ProcessedTxRecord): Promise<void> {
-    try {
-      await this.client.from('processed_transactions').insert({
-        signature: record.signature,
-        sender_wallet: record.senderWallet,
-        amount: record.amount,
-        status: record.status,
-        created_at: record.createdAt,
-      });
-    } catch {
-      await this.localFallback.recordProcessedTransaction(record);
-    }
-  }
-
-  async recordEarnings(records: EarningsRecord[]): Promise<void> {
-    if (records.length === 0) return;
-    try {
-      const payload = records.map((r) => ({
-        wallet: r.wallet,
-        source_wallet: r.sourceWallet,
-        level: r.level,
-        amount: r.amount,
-        transaction_signature: r.transactionSignature,
-        category: r.category,
-        timestamp: r.timestamp,
-      }));
-      await this.client.from('earnings').insert(payload);
-    } catch {
-      await this.localFallback.recordEarnings(records);
-    }
-  }
-
-  async recordSystemPool(record: SystemPoolRecord): Promise<void> {
-    try {
-      await this.client.from('system_pool').insert({
-        source_wallet: record.sourceWallet,
-        fixed_amount: record.fixedAmount,
-        l2_reserve_amount: record.l2ReserveAmount,
-        l3_reserve_amount: record.l3ReserveAmount,
-        total_amount: record.totalAmount,
-        transaction_signature: record.transactionSignature,
-        timestamp: record.timestamp,
-      });
-    } catch {
-      await this.localFallback.recordSystemPool(record);
-    }
-  }
-
-  async getUserEarnings(wallet: string): Promise<EarningsRecord[]> {
-    try {
-      const { data } = await this.client
-        .from('earnings')
-        .select('*')
-        .eq('wallet', wallet)
-        .order('timestamp', { ascending: false });
-
-      if (!data) return this.localFallback.getUserEarnings(wallet);
-      return data.map((d) => ({
-        id: d.id,
-        wallet: d.wallet,
-        sourceWallet: d.source_wallet,
-        level: d.level,
-        amount: Number(d.amount),
-        transactionSignature: d.transaction_signature,
-        category: d.category,
-        timestamp: d.timestamp,
-      }));
-    } catch {
-      return this.localFallback.getUserEarnings(wallet);
-    }
-  }
-
-  async getAllEarnings(): Promise<EarningsRecord[]> {
-    try {
-      const { data } = await this.client
-        .from('earnings')
-        .select('*')
-        .order('timestamp', { ascending: false });
-
-      if (!data) return this.localFallback.getAllEarnings();
-      return data.map((d) => ({
-        id: d.id,
-        wallet: d.wallet,
-        sourceWallet: d.source_wallet,
-        sourceUserId: d.source_user_id ?? undefined,
-        level: d.level,
-        amount: Number(d.amount),
-        transactionSignature: d.transaction_signature,
-        category: d.category,
-        timestamp: d.timestamp,
-        notes: d.notes ?? undefined,
-      }));
-    } catch {
-      return this.localFallback.getAllEarnings();
-    }
-  }
-
-  async getAllSystemPoolRecords(): Promise<SystemPoolRecord[]> {
-    return this.localFallback.getAllSystemPoolRecords();
-  }
-
-  async getUserReferrals(wallet: string): Promise<{
-    l1: UserRecord[];
-    l2: UserRecord[];
-    l3: UserRecord[];
-  }> {
-    return this.localFallback.getUserReferrals(wallet);
-  }
-
-  async getSystemPoolBreakdown(): Promise<SystemPoolBreakdown> {
-    return this.localFallback.getSystemPoolBreakdown();
-  }
-
-  async getGlobalStats(): Promise<{
-    totalUsers: number;
-    totalDistributed: number;
-    systemPool: SystemPoolBreakdown;
-  }> {
-    return this.localFallback.getGlobalStats();
-  }
-
-  async getContributions(): Promise<ContributionRecord[]> {
-    return this.localFallback.getContributions();
-  }
-
-  async createContribution(contribution: ContributionRecord): Promise<void> {
-    return this.localFallback.createContribution(contribution);
-  }
-
-  async updateContributionStatus(
-    id: string,
-    status: ContributionRecord['status'],
-    grantedRewardAiqx?: number,
-    transactionSignature?: string
-  ): Promise<void> {
-    return this.localFallback.updateContributionStatus(id, status, grantedRewardAiqx, transactionSignature);
-  }
-}
-
-// Factory to export initialized database
-let dbInstance: AppDatabase;
+// Database Factory — Direct PostgreSQL (`pg`) for Railway production
+let dbInstance: AppDatabase | undefined;
+let pgInstance: PostgresDatabase | undefined;
 
 export function getDatabase(): AppDatabase {
   if (dbInstance) return dbInstance;
 
-  const supabaseUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseKey =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const databaseUrl = (
+    process.env.DATABASE_URL ||
+    process.env.POSTGRES_URL ||
+    process.env.PGURL ||
+    ''
+  ).trim();
 
-  if (supabaseUrl && supabaseKey && !supabaseUrl.includes('placeholder')) {
-    console.log('[AIQX DB] Connected to Supabase PostgreSQL database.');
-    dbInstance = new SupabaseDatabaseAdapter(supabaseUrl, supabaseKey);
-  } else {
-    console.log('[AIQX DB] Using Persistent Local JSON Store (ready for Supabase migration).');
-    dbInstance = new LocalFileDatabase();
+  if (databaseUrl && !databaseUrl.includes('placeholder')) {
+    pgInstance = new PostgresDatabase(databaseUrl);
+    dbInstance = pgInstance;
+    console.log('[AIQX DB] Configured Direct PostgreSQL (pg driver).');
+    return dbInstance;
   }
 
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      '[AIQX DB] Missing DATABASE_URL environment variable. Attach a PostgreSQL database (e.g. Railway PostgreSQL) and set DATABASE_URL.'
+    );
+  }
+
+  console.warn(
+    '[AIQX DB] DATABASE_URL not set in dev preview — using local JSON fallback. Set DATABASE_URL for PostgreSQL.'
+  );
+  dbInstance = new LocalFileDatabase();
   return dbInstance;
+}
+
+export async function initDatabase(): Promise<void> {
+  getDatabase();
+  if (pgInstance) {
+    await pgInstance.init();
+  }
+}
+
+export async function closeDatabase(): Promise<void> {
+  if (pgInstance) {
+    await pgInstance.close();
+  }
 }

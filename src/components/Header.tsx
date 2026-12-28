@@ -13,12 +13,14 @@ import {
   Globe,
   RefreshCw,
   ExternalLink,
+  FileText,
 } from 'lucide-react';
 import { AppConfig, formatAddress, getExplorerUrl, isLikelySolanaSignature } from '../lib/solana';
 import { PoolMetrics } from '../lib/marketData';
 import { getFastCache, setFastCache } from '../lib/fastCache';
 import { SolanaLogo } from './SolanaLogo';
 import { EarningsRecord } from '../lib/referral-engine';
+import { useToast } from './AppToastProvider';
 
 interface NetworkActivityItem {
   id: string;
@@ -110,6 +112,7 @@ interface HeaderProps {
   aiqxBalance?: number;
   solBalance?: number;
   onOpenTokenGuide?: () => void;
+  onOpenTerms?: () => void;
   previewIdInput: string;
   setPreviewIdInput: (val: string) => void;
   onPreviewSubmit: (id: string) => void;
@@ -149,20 +152,6 @@ const formatShortDate = (iso?: string): string => {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 };
 
-const formatLivePrice = (price: number): string => {
-  if (!Number.isFinite(price) || price <= 0) return '—';
-  if (price < 0.001) return `$${price.toFixed(6)}`;
-  if (price < 1) return `$${price.toFixed(4)}`;
-  return `$${price.toFixed(2)}`;
-};
-
-const formatCompactUsd = (value: number | null | undefined): string => {
-  if (!value || !Number.isFinite(value) || value <= 0) return '—';
-  if (value >= 1_000_000) return `$${(value / 1_000_000).toFixed(2)}M`;
-  if (value >= 1_000) return `$${(value / 1_000).toFixed(1)}K`;
-  return `$${value.toFixed(0)}`;
-};
-
 const NAV_ITEMS: { id: NavigationTab; label: string; icon: FC<{ className?: string }> }[] = [
   { id: 'dashboard', label: 'Home', icon: Home },
   { id: 'tiers', label: 'Grow', icon: TrendingUp },
@@ -185,16 +174,17 @@ export const Header: FC<HeaderProps> = ({
   onPreviewSubmit,
   isPreviewMode = false,
   onOpenTokenGuide,
+  onOpenTerms,
   accountKey = 'guest',
   payoutHistory = [],
   poolMetrics,
   onRefreshPool,
 }) => {
+  const { showError } = useToast();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [showSearchBar, setShowSearchBar] = useState(false);
   const [showPayouts, setShowPayouts] = useState(false);
   const [showStats, setShowStats] = useState(false);
-  const [statsTab, setStatsTab] = useState<'overview' | 'activity'>('overview');
   const [liveStats, setLiveStats] = useState<LivePlatformStats | null>(
     () => getFastCache<any>('platform:stats', 60_000)?.stats || null
   );
@@ -210,7 +200,6 @@ export const Header: FC<HeaderProps> = ({
     const seq = ++statsSeqRef.current;
     if (forceRefresh) {
       setStatsLoading(true);
-      onRefreshPool?.();
     } else if (!liveStats) {
       setStatsLoading(true);
     }
@@ -222,9 +211,24 @@ export const Header: FC<HeaderProps> = ({
       if (res.ok && data?.success && data?.stats) {
         setFastCache('platform:stats', data, { persist: false });
         setLiveStats(data.stats);
+      } else if (forceRefresh) {
+        showError(data?.error || 'Unable to refresh live statistics right now.', {
+          title: 'Refresh Failed',
+          onRetry: () => {
+            void fetchLiveStats(true);
+          },
+        });
       }
-    } catch {
-      // Keep last known real stats silently on transient errors
+    } catch (err) {
+      if (forceRefresh && seq === statsSeqRef.current) {
+        showError(err || 'Unable to refresh live statistics right now.', {
+          title: 'Connection Issue',
+          onRetry: () => {
+            void fetchLiveStats(true);
+          },
+        });
+      }
+      // Keep last known real stats silently on background polling
     } finally {
       if (seq === statsSeqRef.current) {
         setStatsLoading(false);
@@ -238,7 +242,7 @@ export const Header: FC<HeaderProps> = ({
     const id = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       fetchLiveStats(false);
-    }, 15_000);
+    }, 30_000);
     return () => window.clearInterval(id);
   }, [showStats]);
 
@@ -356,6 +360,15 @@ export const Header: FC<HeaderProps> = ({
                 </button>
               );
             })}
+            {onOpenTerms && (
+              <button
+                type="button"
+                onClick={onOpenTerms}
+                className="relative px-3.5 py-2 text-[13px] font-medium text-[#8B949E] hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Terms
+              </button>
+            )}
           </nav>
           )}
 
@@ -388,233 +401,116 @@ export const Header: FC<HeaderProps> = ({
                 <div className="fixed sm:absolute right-4 sm:right-0 left-4 sm:left-auto top-[72px] sm:top-full sm:mt-2 sm:w-[360px] h-[440px] max-h-[82vh] flex flex-col overflow-hidden rounded-2xl bg-[#11161E] border border-[#1E2533] shadow-2xl z-50">
                   {/* Fixed Header */}
                   <div className="shrink-0 h-[48px] px-4 border-b border-[#1E2533] flex items-center justify-between gap-2">
-                    <div className="flex items-baseline gap-2 min-w-0">
-                      <span className="text-xs font-semibold text-white">Global</span>
-                      <span className="text-[11px] text-[#6E7681]">
-                        {liveStats?.network === 'Solana Devnet' ? 'Devnet' : 'Mainnet'}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <div className="grid grid-cols-2 w-[132px] p-0.5 rounded-lg bg-[#0B0E11] border border-[#1E2533]">
-                        <button
-                          type="button"
-                          onClick={() => setStatsTab('overview')}
-                          className={`py-0.5 rounded-md text-[11px] font-medium text-center transition-colors cursor-pointer whitespace-nowrap ${
-                            statsTab === 'overview'
-                              ? 'bg-[#1D2533] text-[#F5A623]'
-                              : 'text-[#8B949E] hover:text-white'
-                          }`}
-                        >
-                          Stats
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setStatsTab('activity')}
-                          className={`py-0.5 rounded-md text-[11px] font-medium text-center transition-colors cursor-pointer whitespace-nowrap ${
-                            statsTab === 'activity'
-                              ? 'bg-[#1D2533] text-[#F5A623]'
-                              : 'text-[#8B949E] hover:text-white'
-                          }`}
-                        >
-                          Activity
-                        </button>
+                    <span className="text-xs font-semibold text-white">Statistics</span>
+                    <button
+                      type="button"
+                      onClick={() => fetchLiveStats(true)}
+                      disabled={statsLoading}
+                      aria-label="Refresh statistics"
+                      className="p-1.5 rounded-lg text-[#8B949E] hover:text-white hover:bg-[#171D27] transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${statsLoading ? 'animate-spin text-[#F5A623]' : ''}`} />
+                    </button>
+                  </div>
+
+                  {/* Primary Totals: Total Users & Total Transactions */}
+                  <div className="shrink-0 h-[76px] grid grid-cols-2 divide-x divide-[#1E2533] border-b border-[#1E2533] bg-[#0B0E11]/40">
+                    <div className="px-4 flex flex-col justify-center min-w-0">
+                      <div className="text-[11px] text-[#7D8590]">Total Users</div>
+                      <div className="mt-1 font-mono text-lg font-bold tabular-nums text-white leading-none truncate">
+                        {liveStats ? liveStats.totalRegisteredUsers.toLocaleString() : '—'}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => fetchLiveStats(true)}
-                        disabled={statsLoading}
-                        aria-label="Refresh global statistics"
-                        className="p-1.5 rounded-lg text-[#8B949E] hover:text-white hover:bg-[#171D27] transition-colors cursor-pointer disabled:opacity-50"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${statsLoading ? 'animate-spin text-[#F5A623]' : ''}`} />
-                      </button>
+                    </div>
+                    <div className="px-4 flex flex-col justify-center min-w-0">
+                      <div className="text-[11px] text-[#7D8590]">Total Transactions</div>
+                      <div className="mt-1 font-mono text-lg font-bold tabular-nums text-[#F5A623] leading-none truncate">
+                        {liveStats ? liveStats.totalTransactions.toLocaleString() : '—'}
+                      </div>
                     </div>
                   </div>
 
-                  {/* Strict Locked-Size Body Slot */}
-                  <div className="flex-1 min-h-0 overflow-hidden">
-                    {statsTab === 'overview' ? (
-                      <div className="h-full flex flex-col divide-y divide-[#1E2533]">
-                        {/* Primary 2x2 Entire Network Totals */}
-                        <div className="shrink-0 h-[124px] grid grid-cols-2 grid-rows-2 divide-x divide-y divide-[#1E2533] bg-[#0B0E11]/40">
-                          <div className="px-4 flex flex-col justify-center min-w-0">
-                            <div className="text-[11px] text-[#7D8590]">Total Users</div>
-                            <div className="mt-1 font-mono text-base font-bold tabular-nums text-white leading-none truncate">
-                              {liveStats ? liveStats.totalRegisteredUsers.toLocaleString() : '—'}
-                            </div>
-                          </div>
-                          <div className="px-4 flex flex-col justify-center min-w-0">
-                            <div className="text-[11px] text-[#7D8590]">Joined (24h)</div>
-                            <div className="mt-1 font-mono text-base font-bold tabular-nums text-white leading-none truncate">
-                              {liveStats ? (liveStats.joinsLast24h ?? 0).toLocaleString() : '—'}
-                            </div>
-                          </div>
-                          <div className="px-4 flex flex-col justify-center min-w-0">
-                            <div className="text-[11px] text-[#7D8590]">Distributed</div>
-                            <div className="mt-1 font-mono text-base font-bold tabular-nums text-[#F5A623] leading-none truncate">
-                              {liveStats
-                                ? `${liveStats.totalAiqxDistributed.toLocaleString(undefined, { maximumFractionDigits: 1 })}`
-                                : '—'}
-                              {liveStats && <span className="ml-1 text-[10px] font-normal text-[#7D8590]">AIQX</span>}
-                            </div>
-                          </div>
-                          <div className="px-4 flex flex-col justify-center min-w-0">
-                            <div className="text-[11px] text-[#7D8590]">Transactions</div>
-                            <div className="mt-1 font-mono text-base font-bold tabular-nums text-white leading-none truncate">
-                              {liveStats ? liveStats.totalTransactions.toLocaleString() : '—'}
-                            </div>
-                          </div>
-                        </div>
+                  {/* Latest Activity Header */}
+                  <div className="shrink-0 px-4 py-2.5 border-b border-[#1E2533]/80 flex items-center justify-between bg-[#0D1117]/60">
+                    <span className="text-[11px] font-medium text-[#8B949E]">Latest Activity</span>
+                    <span className="font-mono text-[10px] tabular-nums text-[#6E7681]">
+                      {liveStats?.recentActivity?.length || 0}
+                    </span>
+                  </div>
 
-                        {/* Live Market Snapshot */}
-                        <div className="shrink-0 h-[58px] grid grid-cols-3 divide-x divide-[#1E2533] text-xs">
-                          <div className="px-3.5 flex flex-col justify-center min-w-0">
-                            <div className="text-[10px] text-[#7D8590]">Price</div>
-                            <div className="mt-0.5 font-mono font-semibold tabular-nums text-white leading-tight truncate">
-                              {formatLivePrice(poolMetrics?.baseTokenPriceUsd || 0)}
-                            </div>
-                            <div
-                              className={`h-[13px] font-mono text-[10px] leading-[13px] tabular-nums ${
-                                poolMetrics?.priceChange24h !== null && poolMetrics?.priceChange24h !== undefined
-                                  ? poolMetrics.priceChange24h >= 0
-                                    ? 'text-emerald-400'
-                                    : 'text-rose-400'
-                                  : 'text-transparent'
-                              }`}
-                            >
-                              {poolMetrics?.priceChange24h !== null && poolMetrics?.priceChange24h !== undefined
-                                ? `${poolMetrics.priceChange24h >= 0 ? '+' : ''}${poolMetrics.priceChange24h.toFixed(2)}%`
-                                : '—'}
-                            </div>
-                          </div>
-                          <div className="px-3.5 flex flex-col justify-center min-w-0">
-                            <div className="text-[10px] text-[#7D8590]">24h Vol</div>
-                            <div className="mt-0.5 font-mono font-semibold tabular-nums text-white leading-tight truncate">
-                              {formatCompactUsd(poolMetrics?.volume24hUsd)}
-                            </div>
-                            <div className="h-[13px]" aria-hidden="true" />
-                          </div>
-                          <div className="px-3.5 flex flex-col justify-center min-w-0">
-                            <div className="text-[10px] text-[#7D8590]">FDV</div>
-                            <div className="mt-0.5 font-mono font-semibold tabular-nums text-white leading-tight truncate">
-                              {formatCompactUsd(poolMetrics?.fdvUsd)}
-                            </div>
-                            <div className="h-[13px]" aria-hidden="true" />
-                          </div>
-                        </div>
-
-                        {/* Entire Network Summary Rows */}
-                        <div className="flex-1 min-h-0 grid grid-rows-4 divide-y divide-[#1E2533]/70 text-xs">
-                          <div className="px-4 flex items-center justify-between gap-3">
-                            <span className="text-[#8B949E]">Latest Join</span>
-                            <span className="font-mono tabular-nums text-white font-medium truncate">
-                              {liveStats?.latestJoinAt && (liveStats.totalRegisteredUsers || 0) > 1
-                                ? `${liveStats.latestJoinMemberId ? `#${liveStats.latestJoinMemberId} · ` : ''}${formatRelativeTime(liveStats.latestJoinAt)}`
-                                : 'No joins yet'}
-                            </span>
-                          </div>
-                          <div className="px-4 flex items-center justify-between gap-3">
-                            <span className="text-[#8B949E]">Payout Events</span>
-                            <span className="font-mono tabular-nums text-white font-medium">
-                              {liveStats ? liveStats.totalPayoutCount.toLocaleString() : '—'}
-                            </span>
-                          </div>
-                          <div className="px-4 flex items-center justify-between gap-3">
-                            <span className="text-[#8B949E]">Total Recycles</span>
-                            <span className="font-mono tabular-nums text-white font-medium">
-                              {liveStats ? liveStats.totalRecycles.toLocaleString() : '—'}
-                            </span>
-                          </div>
-                          <div className="px-4 flex items-center justify-between gap-3">
-                            <span className="text-[#8B949E]">Network</span>
-                            <span className="font-mono text-[#C9D1D9] font-medium">
-                              {liveStats?.network || 'Solana Mainnet'}
-                            </span>
-                          </div>
-                        </div>
+                  {/* Latest Activity Feed */}
+                  <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#1E2533]/80 text-xs">
+                    {!liveStats?.recentActivity || liveStats.recentActivity.length === 0 ? (
+                      <div className="h-full flex flex-col items-center justify-center px-6 text-center gap-1">
+                        <p className="text-xs font-medium text-[#8B949E]">No activity yet</p>
+                        <p className="text-[11px] text-[#6E7681]">
+                          Live joins, recycles, and payouts will appear here.
+                        </p>
                       </div>
                     ) : (
-                      /* Overall Network Activity Feed (scrolls inside exact same locked box) */
-                      <div className="h-full overflow-y-auto divide-y divide-[#1E2533]/80 text-xs">
-                        {!liveStats?.recentActivity || liveStats.recentActivity.length === 0 ? (
-                          <div className="h-full flex flex-col items-center justify-center px-6 text-center gap-1">
-                            <p className="text-xs font-medium text-[#8B949E]">No network activity yet</p>
-                            <p className="text-[11px] text-[#6E7681]">
-                              Live joins, recycles, and payouts will appear here.
-                            </p>
-                          </div>
-                        ) : (
-                          liveStats.recentActivity.map((item) => (
-                            <div
-                              key={item.id}
-                              className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#171D27]/50 transition-colors"
-                            >
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  <span
-                                    className={`font-medium ${
-                                      item.type === 'join'
-                                        ? 'text-[#F5A623]'
-                                        : item.type === 'recycle'
-                                        ? 'text-teal-300'
-                                        : 'text-white'
-                                    }`}
-                                  >
-                                    {formatActivityLabel(item.type)}
-                                  </span>
-                                  {item.memberId && (
-                                    <span className="font-mono text-[11px] text-[#8B949E]">
-                                      #{item.memberId}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="font-mono text-[10px] text-[#6E7681] mt-0.5 truncate">
-                                  {item.wallet ? formatAddress(item.wallet, 4) : 'Owner'}
-                                  {item.timestamp && (
-                                    <>
-                                      <span aria-hidden="true" className="mx-1.5 text-[#363E4D]">·</span>
-                                      <span>{formatRelativeTime(item.timestamp)}</span>
-                                    </>
-                                  )}
-                                </div>
-                              </div>
-
-                              <div className="flex items-center gap-2 shrink-0">
-                                <span
-                                  className={`font-mono font-semibold tabular-nums ${
-                                    item.type === 'join' ? 'text-white' : 'text-emerald-400'
-                                  }`}
-                                >
-                                  {item.type === 'join' ? '' : '+'}
-                                  {item.amount.toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                                  <span className="ml-1 text-[10px] font-normal text-[#6E7681]">AIQX</span>
+                      liveStats.recentActivity.map((item) => (
+                        <div
+                          key={item.id}
+                          className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#171D27]/50 transition-colors"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`font-medium ${
+                                  item.type === 'join'
+                                    ? 'text-[#F5A623]'
+                                    : item.type === 'recycle'
+                                    ? 'text-teal-300'
+                                    : 'text-white'
+                                }`}
+                              >
+                                {formatActivityLabel(item.type)}
+                              </span>
+                              {item.memberId && (
+                                <span className="font-mono text-[11px] text-[#8B949E]">
+                                  #{item.memberId}
                                 </span>
-                                {isLikelySolanaSignature(item.signature) && (
-                                  <a
-                                    href={getExplorerUrl(item.signature, 'tx', config.network)}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    aria-label="View transaction"
-                                    className="text-[#6E7681] hover:text-[#F5A623] transition-colors"
-                                  >
-                                    <ExternalLink className="w-3.5 h-3.5" />
-                                  </a>
-                                )}
-                              </div>
+                              )}
                             </div>
-                          ))
-                        )}
-                      </div>
+                            <div className="font-mono text-[10px] text-[#6E7681] mt-0.5 truncate">
+                              {item.wallet ? formatAddress(item.wallet, 4) : 'Owner'}
+                              {item.timestamp && (
+                                <>
+                                  <span aria-hidden="true" className="mx-1.5 text-[#363E4D]">·</span>
+                                  <span>{formatRelativeTime(item.timestamp)}</span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span
+                              className={`font-mono font-semibold tabular-nums ${
+                                item.type === 'join' ? 'text-white' : 'text-emerald-400'
+                              }`}
+                            >
+                              {item.type === 'join' ? '' : '+'}
+                              {item.amount.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                              <span className="ml-1 text-[10px] font-normal text-[#6E7681]">AIQX</span>
+                            </span>
+                            {isLikelySolanaSignature(item.signature) && (
+                              <a
+                                href={getExplorerUrl(item.signature, 'tx', config.network)}
+                                target="_blank"
+                                rel="noreferrer"
+                                aria-label="View transaction"
+                                className="text-[#6E7681] hover:text-[#F5A623] transition-colors"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      ))
                     )}
                   </div>
 
                   {/* Fixed Footer Timestamp */}
-                  <div className="shrink-0 h-[36px] px-4 border-t border-[#1E2533] flex items-center justify-between text-[10px] font-mono tabular-nums text-[#6E7681] bg-[#0B0E11]/40">
-                    <span>
-                      {liveStats?.latestJoinAt && (liveStats.totalRegisteredUsers || 0) > 1
-                        ? `Last join ${formatShortDate(liveStats.latestJoinAt)}`
-                        : 'No joins yet'}
-                    </span>
+                  <div className="shrink-0 h-[36px] px-4 border-t border-[#1E2533] flex items-center justify-end text-[10px] font-mono tabular-nums text-[#6E7681] bg-[#0B0E11]/40">
                     <span>
                       {liveStats?.updatedAt
                         ? `Updated ${new Date(liveStats.updatedAt).toLocaleTimeString([], {
@@ -810,6 +706,20 @@ export const Header: FC<HeaderProps> = ({
                       <BookOpen className="w-3.5 h-3.5 shrink-0" />
                       <span>Token Info</span>
                     </button>
+
+                    {onOpenTerms && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onOpenTerms();
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-[#C9D1D9] hover:text-white hover:bg-[#171D27]/60 transition-colors cursor-pointer text-left"
+                      >
+                        <FileText className="w-3.5 h-3.5 shrink-0" />
+                        <span>Terms</span>
+                      </button>
+                    )}
                   </nav>
 
                   <div className="p-2.5 border-t border-[#1E2533] space-y-2 bg-[#0D1117]/60">

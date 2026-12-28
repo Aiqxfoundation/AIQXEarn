@@ -1,8 +1,15 @@
 import express, { Request, Response } from 'express';
+import compression from 'compression';
 import dotenv from 'dotenv';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getDatabase, GENESIS_WALLET, AppDatabase } from './src/server/db';
+import {
+  getDatabase,
+  initDatabase,
+  closeDatabase,
+  GENESIS_WALLET,
+  AppDatabase,
+} from './src/server/db';
 import {
   calculateDistribution,
   calculateSlotRecyclingDistribution,
@@ -41,10 +48,53 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const app = express();
-const PORT = Number(process.env.PORT) || 3000;
+function parseCliArg(flag: string): string | undefined {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === flag && args[i + 1]) {
+      return args[i + 1];
+    }
+    if (arg.startsWith(`${flag}=`)) {
+      return arg.slice(flag.length + 1);
+    }
+  }
+  return undefined;
+}
 
-app.use(express.json());
+const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+app.set('etag', 'weak');
+
+const cliPort = Number(parseCliArg('--port'));
+const PORT = Number.isFinite(cliPort) && cliPort > 0 ? cliPort : Number(process.env.PORT) || 3000;
+const HOST = parseCliArg('--host') || '0.0.0.0';
+
+app.use(compression({ threshold: 1024 }));
+app.use(express.json({ limit: '1mb' }));
+
+// Lightweight zero-DB healthcheck for Railway zero-downtime deployments
+app.get('/health', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(200).json({
+    status: 'ok',
+    uptimeSec: Math.floor(process.uptime()),
+    timestamp: Date.now(),
+  });
+});
+
+// Single-flight deduplicator to prevent cache stampedes under traffic bursts
+const singleFlightInProgress = new Map<string, Promise<any>>();
+function runSingleFlight<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const active = singleFlightInProgress.get(key);
+  if (active) return active as Promise<T>;
+  const promise = fn().finally(() => {
+    singleFlightInProgress.delete(key);
+  });
+  singleFlightInProgress.set(key, promise);
+  return promise;
+}
 
 // Configuration (keep upstream RPC URL strictly server-side)
 const RPC_URL = getPrimaryRpcUrl();
@@ -163,6 +213,7 @@ app.get('/api/solana/balances/:wallet', async (req: Request, res: Response) => {
 
 // API: Public Config (never leaks raw upstream RPC_URL or private API keys)
 app.get('/api/config', (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=600, stale-while-revalidate=1200');
   res.json({
     programName: 'AIQX Independent Slots Matrix',
     rpcUrl: '',
@@ -180,24 +231,31 @@ app.get('/api/config', (req: Request, res: Response) => {
   });
 });
 
-// API: Global Platform Stats (short 5s cache keeps live stats instant under bursts)
+// API: Global Platform Stats (30s cache + single-flight + write invalidation keeps Railway load near zero)
+const STATS_CACHE_TTL_MS = 30_000;
 let platformStatsCache: { data: any; timestamp: number } | null = null;
+function invalidatePlatformStatsCache() {
+  platformStatsCache = null;
+}
 
 app.get('/api/stats', async (req: Request, res: Response) => {
   try {
     const force = req.query.refresh === '1';
     const now = Date.now();
-    if (!force && platformStatsCache && now - platformStatsCache.timestamp < 5_000) {
+    if (!force && platformStatsCache && now - platformStatsCache.timestamp < STATS_CACHE_TTL_MS) {
+      res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=30, stale-while-revalidate=60');
       return res.json(platformStatsCache.data);
     }
 
-    const [stats, allUsers, allEarnings] = await Promise.all([
-      db.getGlobalStats(),
-      db.getAllUsers(),
-      db.getAllEarnings(),
-    ]);
+    const computeStats = async () => {
+      const freshNow = Date.now();
+      const [stats, allUsers, allEarnings] = await Promise.all([
+        db.getGlobalStats(),
+        db.getAllUsers(),
+        db.getAllEarnings(),
+      ]);
 
-    const tierCounts: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+      const tierCounts: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
     let totalRecycles = 0;
     let latestJoinTs = 0;
     let latestJoinAt: string | null = null;
@@ -375,11 +433,19 @@ app.get('/api/stats', async (req: Request, res: Response) => {
         network: getSolanaNetwork() === 'mainnet-beta' ? 'Solana Mainnet' : 'Solana Devnet',
         systemPool: stats.systemPool,
         treasuryWallet: TREASURY_WALLET,
-        updatedAt: now,
+        updatedAt: freshNow,
       },
     };
 
-    platformStatsCache = { data: payload, timestamp: now };
+      platformStatsCache = { data: payload, timestamp: freshNow };
+      return payload;
+    };
+
+    const payload = await runSingleFlight('api:stats', computeStats);
+    res.setHeader(
+      'Cache-Control',
+      force ? 'no-store' : 'public, max-age=15, s-maxage=30, stale-while-revalidate=60'
+    );
     res.json(payload);
   } catch (error: any) {
     console.error('[API /stats] Error:', error);
@@ -389,6 +455,7 @@ app.get('/api/stats', async (req: Request, res: Response) => {
 
 // API: 5-Slot Independent Matrix Specifications Table
 const getSlotsHandler = (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'public, max-age=600, s-maxage=1800, stale-while-revalidate=3600');
   res.json({
     success: true,
     program: 'AIQX Independent Slots Matrix',
@@ -1459,6 +1526,7 @@ const handleVerifiedLevelActivation = async (req: Request, res: Response) => {
     // 6. Activate User Tier
     const updatedUser = await db.activateUserLevel(wallet, targetLevel);
     invalidateWalletBalanceCache(wallet, TOKEN_MINT);
+    invalidatePlatformStatsCache();
 
     res.json({
       success: true,
@@ -1637,6 +1705,7 @@ app.post('/api/matrix/recycle-slot', async (req: Request, res: Response) => {
     // Increment completedCycles, reset filledCount to 0, open NEW slot of SAME LEVEL
     const recycleResult = await db.recycleSlot(wallet, targetLevel);
     invalidateWalletBalanceCache(wallet, TOKEN_MINT);
+    invalidatePlatformStatsCache();
 
     res.json({
       success: true,
@@ -1736,6 +1805,7 @@ app.post('/api/contribute/submit', async (req: Request, res: Response) => {
     };
 
     await db.createContribution(newContrib);
+    invalidatePlatformStatsCache();
     res.json({ success: true, contribution: newContrib, message: 'Contribution submitted for transparent verification.' });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -1882,15 +1952,20 @@ async function fetchRealLiquidityHistory(poolAddress: string): Promise<Array<{ t
   return cached?.data ?? [];
 }
 
-// API: Real On-Chain Token Details (Solana RPC getAccountInfo + verified mint/holder metadata; no liquidity fields)
+// API: Real On-Chain Token Details (10m cache + CDN headers + stale fallback)
 app.get('/api/token/details', async (_req: Request, res: Response) => {
   const now = Date.now();
   const forceRefresh = _req.query.refresh === '1';
-  if (!forceRefresh && tokenDetailsCache && now - tokenDetailsCache.timestamp < 5 * 60 * 1000) {
+  if (!forceRefresh && tokenDetailsCache && now - tokenDetailsCache.timestamp < 10 * 60 * 1000) {
+    res.setHeader('Cache-Control', 'public, max-age=120, s-maxage=300, stale-while-revalidate=600');
     return res.json(tokenDetailsCache.data);
   }
 
   try {
+    res.setHeader(
+      'Cache-Control',
+      forceRefresh ? 'no-store' : 'public, max-age=120, s-maxage=300, stale-while-revalidate=600'
+    );
     const rpcPromise = callRpcMethod('getAccountInfo', [TOKEN_MINT, { encoding: 'jsonParsed' }], 1).catch(
       () => null
     );
@@ -2056,14 +2131,21 @@ app.get('/api/token/details', async (_req: Request, res: Response) => {
   }
 });
 
-// API: Real On-Chain Pool Data (Raydium v3 + Solana RPC + GeckoTerminal secondary)
+// API: Real On-Chain Pool Data (45s cache + CDN headers + single-flight)
 app.get('/api/market/pool', async (req: Request, res: Response) => {
   const poolAddress = ((req.query.pool as string) || DEFAULT_POOL_ADDR).trim();
   const now = Date.now();
 
-  if (poolCache && poolCache.data?.poolAddress === poolAddress && now - poolCache.timestamp < 20000) {
+  if (poolCache && poolCache.data?.poolAddress === poolAddress && now - poolCache.timestamp < 45_000) {
+    res.setHeader('Cache-Control', 'public, max-age=20, s-maxage=45, stale-while-revalidate=90');
     return res.json(poolCache.data);
   }
+
+  const fetchPoolPayload = async () => {
+    const innerNow = Date.now();
+    if (poolCache && poolCache.data?.poolAddress === poolAddress && innerNow - poolCache.timestamp < 45_000) {
+      return poolCache.data;
+    }
 
   // Primary: Raydium v3 Pool Info + Real SOL Price + Real On-Chain Token Supply
   try {
@@ -2142,7 +2224,7 @@ app.get('/api/market/pool', async (req: Request, res: Response) => {
             timestamp: now,
           };
           poolCache = { data: formatted, timestamp: now };
-          return res.json(formatted);
+          return formatted;
         }
       }
     }
@@ -2196,7 +2278,7 @@ app.get('/api/market/pool', async (req: Request, res: Response) => {
               timestamp: now,
             };
             poolCache = { data: formatted, timestamp: now };
-            return res.json(formatted);
+            return formatted;
           }
         }
       }
@@ -2207,7 +2289,16 @@ app.get('/api/market/pool', async (req: Request, res: Response) => {
 
   // Last-known REAL cached data only (never fabricate fake numbers)
   if (poolCache) {
-    return res.json({ ...poolCache.data, cached: true });
+    return { ...poolCache.data, cached: true };
+  }
+
+  return null;
+  };
+
+  const result = await runSingleFlight(`pool:${poolAddress}`, fetchPoolPayload);
+  if (result) {
+    res.setHeader('Cache-Control', 'public, max-age=20, s-maxage=45, stale-while-revalidate=90');
+    return res.json(result);
   }
 
   return res.status(503).json({
@@ -2255,8 +2346,10 @@ app.get('/api/market/ohlcv', async (req: Request, res: Response) => {
   const now = Date.now();
   const cached = ohlcvCache.get(cacheKey);
   if (cached && now - cached.timestamp < 120000) {
+    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=120, stale-while-revalidate=240');
     return res.json(cached.data);
   }
+  res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=120, stale-while-revalidate=240');
 
   // Map requested timeframe to OKX Web3 DEX bar values
   const okxBarMap: Record<string, string> = {
@@ -2385,8 +2478,10 @@ app.get('/api/market/trades', async (req: Request, res: Response) => {
   }
   const now = Date.now();
   if (tradesCache && now - tradesCache.timestamp < 60000) {
+    res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=120');
     return res.json(tradesCache.data);
   }
+  res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=120');
 
   if (now >= geckoCooldownUntil) {
     try {
@@ -2897,6 +2992,7 @@ app.post('/api/join/verify-and-register', async (req: Request, res: Response) =>
     });
 
     invalidateWalletBalanceCache(joiningWallet, TOKEN_MINT);
+    invalidatePlatformStatsCache();
     console.log(`[AIQX Join] User #${nextUserId} (${joiningWallet}) registered under Sponsor #${sponsor.id || 1}. Tx: ${signature}`);
 
     res.json({
@@ -2916,6 +3012,7 @@ app.post('/api/join/verify-and-register', async (req: Request, res: Response) =>
 
 // Full-stack Vite dev middleware integration
 async function startServer() {
+  await initDatabase();
   if (IS_DEV) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -2924,20 +3021,59 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    const distPath = path.resolve(process.cwd(), 'dist');
+    // Long-term immutable cache for Vite content-hashed assets (cuts Railway egress drastically)
+    app.use(
+      '/assets',
+      express.static(path.join(distPath, 'assets'), {
+        maxAge: '365d',
+        immutable: true,
+        etag: true,
+      })
+    );
+    app.use(
+      express.static(distPath, {
+        maxAge: '1h',
+        etag: true,
+        index: false,
+      })
+    );
     app.get('*', (req: Request, res: Response) => {
+      if (req.path.startsWith('/api/')) {
+        return res.status(404).json({ success: false, error: 'API endpoint not found.' });
+      }
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.resolve(distPath, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[AIQX Server] Server listening on http://0.0.0.0:${PORT}`);
+  const server = app.listen(PORT, HOST, () => {
+    console.log(`[AIQX Server] Server listening on http://${HOST}:${PORT}`);
     console.log(`[AIQX Program] AIQX Matrix X initialized. Treasury: ${TREASURY_WALLET}`);
   });
+  server.on('error', (err) => {
+    console.error('[AIQX Server] HTTP server error:', err);
+    process.exit(1);
+  });
+
+  // Clean shutdown: drain PostgreSQL connection pool cleanly on Railway redeploys
+  let shuttingDown = false;
+  const gracefulShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[AIQX Server] Received ${signal}. Draining database pool and shutting down...`);
+    server.close(() => {
+      void closeDatabase().finally(() => process.exit(0));
+    });
+    setTimeout(() => {
+      void closeDatabase().finally(() => process.exit(0));
+    }, 5_000).unref();
+  };
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
 startServer().catch((err) => {
   console.error('[AIQX Server] Failed to start server:', err);
-  process.exit(1);
+  void closeDatabase().finally(() => process.exit(1));
 });

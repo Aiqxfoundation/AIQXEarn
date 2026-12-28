@@ -11,6 +11,7 @@ import heroSculpture from '../assets/images/aiqx_hero_sculpture_1798226207224.jp
 import { AppConfig, getExplorerUrl, formatAddress } from '../lib/solana';
 import { PoolMetrics, OFFICIAL_AIQX_MINT } from '../lib/marketData';
 import { getFastCache, setFastCache } from '../lib/fastCache';
+import { useToast } from './AppToastProvider';
 
 interface HolderDistribution {
   top10: number;
@@ -90,6 +91,7 @@ export const TokenGuideModal: FC<TokenGuideModalProps> = ({
   onNavigateToTrade,
   onBack,
 }) => {
+  const { showError, showWarning } = useToast();
   const [details, setDetails] = useState<TokenDetailsResponse | null>(
     () => getFastCache<TokenDetailsResponse>(TOKEN_DETAILS_CACHE_KEY, 300_000)
   );
@@ -138,12 +140,39 @@ export const TokenGuideModal: FC<TokenGuideModalProps> = ({
         setDetails(data);
         setLogoFailed(false);
       } else if (!cached) {
-        setError(data?.error || 'Unable to load on-chain token details.');
+        const msg = data?.error || 'Unable to load on-chain token details.';
+        setError(msg);
+        showError(msg, {
+          title: 'Token Info Unavailable',
+          onRetry: () => {
+            void fetchTokenDetails(true);
+          },
+        });
+      } else if (forceRefresh) {
+        showError(data?.error || 'Unable to refresh token details right now.', {
+          title: 'Refresh Failed',
+          onRetry: () => {
+            void fetchTokenDetails(true);
+          },
+        });
       }
-    } catch {
+    } catch (err) {
       if (seq !== reqSeqRef.current) return;
       if (!cached) {
         setError('Unable to reach token details service.');
+        showError(err || 'Unable to reach token details service.', {
+          title: 'Connection Issue',
+          onRetry: () => {
+            void fetchTokenDetails(true);
+          },
+        });
+      } else if (forceRefresh) {
+        showError(err || 'Unable to reach token details service.', {
+          title: 'Refresh Failed',
+          onRetry: () => {
+            void fetchTokenDetails(true);
+          },
+        });
       }
     } finally {
       if (seq === reqSeqRef.current) {
@@ -151,7 +180,7 @@ export const TokenGuideModal: FC<TokenGuideModalProps> = ({
         setIsRefreshing(false);
       }
     }
-  }, []);
+  }, [showError]);
 
   useEffect(() => {
     fetchTokenDetails(false);
@@ -172,7 +201,9 @@ export const TokenGuideModal: FC<TokenGuideModalProps> = ({
         copyTimerRef.current = null;
       }, 1600);
     } catch {
-      // Ignore clipboard permission errors
+      showWarning('Unable to copy to clipboard. Please copy the value manually.', {
+        title: 'Copy Blocked',
+      });
     }
   };
 

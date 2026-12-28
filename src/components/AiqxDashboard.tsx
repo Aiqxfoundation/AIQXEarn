@@ -460,10 +460,10 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
             {/* Top Identity Line */}
             <div className="flex flex-wrap items-center gap-3 text-xs text-[#8B949E]">
               <span className="font-mono font-bold text-white tabular-nums">ID {memberId}</span>
-              <span aria-hidden="true" className="text-[#363E4D]">·</span>
-              <span className="inline-flex items-center gap-1.5 font-mono">
-                {user.wallet ? (
-                  <>
+              {user.wallet && (
+                <>
+                  <span aria-hidden="true" className="text-[#363E4D]">·</span>
+                  <span className="inline-flex items-center gap-1.5 font-mono">
                     <span>{formatAddress(user.wallet, 5)}</span>
                     <button
                       type="button"
@@ -486,11 +486,9 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                     </a>
-                  </>
-                ) : (
-                  <span className="text-[#6E7681]">Protected</span>
-                )}
-              </span>
+                  </span>
+                </>
+              )}
               {user.sponsorId && (
                 <>
                   <span aria-hidden="true" className="text-[#363E4D]">·</span>
@@ -699,14 +697,17 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
             </div>
           </div>
 
-          {/* Right: Income Levels Table (Share, Latest & Total) */}
-          <div className="lg:col-span-5 p-6 sm:p-7 flex flex-col justify-between gap-5 bg-[#0B0E11]/25">
+          {/* Right: Clean Visual Income Breakdown */}
+          <div className="lg:col-span-5 p-6 sm:p-7 flex flex-col justify-between gap-6 bg-[#0B0E11]/25">
             <div className="flex items-center justify-between gap-4">
               <div className="space-y-1 min-w-0">
-                <h2 className="text-sm font-semibold text-white">Income Levels</h2>
-                <p className="text-xs text-[#8B949E]">
-                  Latest &amp; cumulative AIQX by profit level
-                </p>
+                <h2 className="text-sm font-semibold text-white">Income</h2>
+                <div className="flex items-baseline gap-1.5 font-mono tabular-nums">
+                  <span className="text-2xl font-bold tracking-tight text-white leading-none">
+                    {incomeRows.earnedSum.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                  </span>
+                  <span className="text-[11px] font-medium text-[#7D8590]">AIQX</span>
+                </div>
               </div>
               <div className="scale-[0.72] origin-right -my-5 shrink-0">
                 <SplitDonut
@@ -716,128 +717,83 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
               </div>
             </div>
 
-            <div className="rounded-xl border border-[#1E2533] bg-[#0B0E11]/60 overflow-hidden">
-              <table className="w-full table-fixed border-collapse text-xs">
-                <thead>
-                  <tr className="h-9 border-b border-[#1E2533] bg-[#11161E]/80 text-[11px] font-medium text-[#8B949E]">
-                    <th className="w-[34%] px-3 text-left font-medium">Level</th>
-                    <th className="w-[20%] px-2 text-right font-medium">Share</th>
-                    <th className="w-[23%] px-2 text-right font-medium">Latest</th>
-                    <th className="w-[23%] px-3 text-right font-medium">Total</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#1E2533]">
-                  {incomeRows.coreRows.map((row) => (
-                    <tr key={row.key} className="h-11">
-                      <td className="px-3">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className={`w-2 h-2 rounded-sm shrink-0 ${row.color}`} />
-                          <span className="text-white font-medium truncate">{row.label}</span>
-                        </div>
-                        <div className="mt-1 h-1 w-full rounded-full bg-[#171D27] overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${row.color}`}
-                            style={{ width: formatPctWidth(row.barPct) }}
-                          />
-                        </div>
-                      </td>
-                      <td className="px-2 text-right font-mono tabular-nums whitespace-nowrap">
-                        <div className="leading-tight">
-                          <div className="text-[#8B949E]">{row.shareLabel}</div>
-                          <div className="text-[10px] text-[#6E7681]">
-                            {row.count.toLocaleString()} tx
-                          </div>
-                        </div>
-                      </td>
-                      <td className="px-2 text-right font-mono tabular-nums">
-                        {row.latest ? (
-                          <div className="leading-tight">
-                            <div className="text-emerald-400 font-semibold whitespace-nowrap">
-                              +{(Number(row.latest.amount) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                            </div>
-                            <div className="text-[10px] text-[#6E7681] truncate">
-                              {row.latest.sourceUserId ? `ID ${row.latest.sourceUserId}` : formatShortTime(row.latest.timestamp)}
-                            </div>
-                          </div>
-                        ) : (
-                          <span className="text-[#4E5766]">—</span>
-                        )}
-                      </td>
-                      <td className="px-3 text-right font-mono font-bold tabular-nums text-[#E6EDF3] whitespace-nowrap">
+            {/* Core Tiers: clean label + share + total + hairline bar */}
+            <div className="space-y-4">
+              {incomeRows.coreRows.map((row) => (
+                <div
+                  key={row.key}
+                  title={
+                    row.latest
+                      ? `${row.label} · ${row.count} tx · Latest +${(Number(row.latest.amount) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })} AIQX`
+                      : `${row.label} (${row.shareLabel}) · ${row.count} tx`
+                  }
+                  className="space-y-2"
+                >
+                  <div className="flex items-baseline justify-between gap-3">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${row.color}`} />
+                      <span className="text-[13px] font-medium text-white truncate">
+                        {row.label}
+                      </span>
+                      <span className="font-mono text-[11px] text-[#6E7681] shrink-0">
+                        {row.shareLabel}
+                      </span>
+                    </div>
+                    <div className="flex items-baseline gap-2 font-mono tabular-nums shrink-0">
+                      {row.latest && (
+                        <span className="text-[10px] font-medium text-emerald-400">
+                          +{(Number(row.latest.amount) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                        </span>
+                      )}
+                      <span className="text-sm font-semibold text-[#E6EDF3]">
                         {row.total.toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                      </td>
-                    </tr>
-                  ))}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="h-1 w-full rounded-full bg-[#171D27] overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${row.color}`}
+                      style={{ width: formatPctWidth(row.barPct) }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
 
-                  {/* Section divider for additional member rewards */}
-                  <tr className="h-7 bg-[#11161E]/70">
-                    <td
-                      colSpan={4}
-                      className="px-3 text-[10px] font-semibold uppercase tracking-wider text-[#6E7681]"
+            {/* Bonus Rewards: minimal 2x2 grid */}
+            <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-[#1E2533]/80">
+              {incomeRows.bonusRows.map((row) => (
+                <div
+                  key={row.key}
+                  title={
+                    row.latest
+                      ? `${row.label} (${row.shareLabel}) · ${row.count} tx · Latest +${(Number(row.latest.amount) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })} AIQX`
+                      : `${row.label} (${row.shareLabel}) · ${row.count} tx`
+                  }
+                  className="rounded-xl bg-[#0D1117]/80 border border-[#1E2533] px-3.5 py-3 flex flex-col gap-1.5"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${row.color}`} />
+                    <span className="text-[11px] font-medium text-[#8B949E] truncate">
+                      {row.label}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums">
+                    <span
+                      className={`text-sm font-semibold leading-none ${
+                        row.total > 0 ? 'text-white' : 'text-[#5C6678]'
+                      }`}
                     >
-                      Additional Rewards
-                    </td>
-                  </tr>
-
-                  {incomeRows.bonusRows.map((row) => (
-                    <tr key={row.key} className="h-11">
-                      <td className="px-3">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className={`w-2 h-2 rounded-sm shrink-0 ${row.color}`} />
-                          <span className="text-white font-medium truncate">{row.label}</span>
-                        </div>
-                        <div className="mt-1 h-1 w-full rounded-full bg-[#171D27] overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${row.color}`}
-                            style={{ width: formatPctWidth(row.barPct) }}
-                          />
-                        </div>
-                      </td>
-                      <td className="px-2 text-right font-mono tabular-nums whitespace-nowrap">
-                        <div className="leading-tight">
-                          <div className="text-[11px] text-[#8B949E]">{row.shareLabel}</div>
-                          <div className="text-[10px] text-[#6E7681]">
-                            {row.count.toLocaleString()} tx
-                          </div>
-                        </div>
-                      </td>
-                      <td className="px-2 text-right font-mono tabular-nums">
-                        {row.latest ? (
-                          <div className="leading-tight">
-                            <div className="text-emerald-400 font-semibold whitespace-nowrap">
-                              +{(Number(row.latest.amount) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                            </div>
-                            <div className="text-[10px] text-[#6E7681] truncate">
-                              {row.latest.sourceUserId ? `ID ${row.latest.sourceUserId}` : formatShortTime(row.latest.timestamp)}
-                            </div>
-                          </div>
-                        ) : (
-                          <span className="text-[#4E5766]">—</span>
-                        )}
-                      </td>
-                      <td className="px-3 text-right font-mono font-bold tabular-nums text-[#E6EDF3] whitespace-nowrap">
-                        {row.total.toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-                <tfoot>
-                  <tr className="h-11 border-t border-[#1E2533] bg-[#11161E]/80 font-mono tabular-nums">
-                    <td className="px-3 font-sans font-semibold text-white">Total</td>
-                    <td className="px-2 text-right text-[11px] text-[#8B949E] whitespace-nowrap">
-                      {incomeRows.totalCount.toLocaleString()} tx
-                    </td>
-                    <td className="px-2 text-right text-emerald-400 font-semibold whitespace-nowrap">
-                      {incomeRows.latestAny
-                        ? `+${(Number(incomeRows.latestAny.amount) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}`
-                        : '—'}
-                    </td>
-                    <td className="px-3 text-right text-[#F5A623] font-bold whitespace-nowrap">
-                      {incomeRows.earnedSum.toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                    </td>
-                  </tr>
-                </tfoot>
-              </table>
+                      {row.total.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                    </span>
+                    {row.latest && (
+                      <span className="text-[10px] font-medium text-emerald-400">
+                        +{(Number(row.latest.amount) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         </div>

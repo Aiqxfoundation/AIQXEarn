@@ -10,6 +10,7 @@ import { JoinSection } from './components/JoinSection';
 import { TokenGuideModal } from './components/TokenGuideModal';
 import { TotalTeamPicture } from './components/matrix/TotalTeamPicture';
 import { LandingHero } from './components/LandingHero';
+import { ToastProvider, useToast } from './components/AppToastProvider';
 
 import { PublicKey } from '@solana/web3.js';
 import {
@@ -34,7 +35,7 @@ import {
   OFFICIAL_AIQX_MINT,
 } from './lib/marketData';
 import { UserRecord, EarningsRecord } from './lib/referral-engine';
-import { AlertTriangle, X } from 'lucide-react';
+import { X } from 'lucide-react';
 
 interface EarningsPayload {
   l1Earnings: number;
@@ -93,6 +94,13 @@ function AppContent() {
   const { publicKey, connected, sendTransaction } = useWallet();
   const { connection } = useConnection();
   const { notice, clearNotice } = useWalletNotice();
+  const { showError, showWarning, showSuccess } = useToast();
+
+  useEffect(() => {
+    if (!notice) return;
+    showWarning(notice, { title: 'Wallet Notice', durationMs: 8000 });
+    clearNotice();
+  }, [notice, clearNotice, showWarning]);
 
   const [initialRootCache] = useState<any>(() => getFastCache('user:1', 300_000));
   const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
@@ -117,7 +125,7 @@ function AppContent() {
   const [selectedTierLevel, setSelectedTierLevel] = useState<number>(1);
   const [isActivatingTier, setIsActivatingTier] = useState<boolean>(false);
   const [isJoinModalOpen, setIsJoinModalOpen] = useState<boolean>(false);
-  const [appError, setAppError] = useState<string | null>(null);
+  const [openTermsNonce, setOpenTermsNonce] = useState<number>(0);
   const [isLoadingMember, setIsLoadingMember] = useState<boolean>(() => !initialRootCache?.user);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
 
@@ -173,6 +181,8 @@ function AppContent() {
   const activatingTierRef = useRef<boolean>(false);
   const lastManualRefreshRef = useRef<number>(0);
   const lastPoolFetchRef = useRef<number>(0);
+  const hasWarmedAppRef = useRef<boolean>(false);
+  const hasLoadedRootRef = useRef<boolean>(false);
 
   // Extract ?ref= from URL
   useEffect(() => {
@@ -273,7 +283,7 @@ function AppContent() {
     ): Promise<boolean> => {
       const trimmed = String(idOrWallet ?? '').trim();
       if (!trimmed) {
-        setAppError('Enter a valid member ID or wallet address.');
+        showWarning('Enter a valid member ID or wallet address.', { title: 'Invalid Input' });
         return false;
       }
 
@@ -306,7 +316,6 @@ function AppContent() {
           setPreviewUserData(data.user);
           setPreviewEarningsData(data.earnings || EMPTY_EARNINGS);
           setPreviewReferralsData(data.referrals || EMPTY_REFERRALS);
-          setAppError(null);
           if (enterPreviewMode) {
             setIsPreviewMode(true);
             if (navigateToDashboard) {
@@ -321,18 +330,27 @@ function AppContent() {
         }
 
         if (enterPreviewMode) {
-          setAppError(data?.error || `No member found for "${trimmed}".`);
+          showError(data?.error || `No member found for "${trimmed}".`, {
+            title: 'Member Not Found',
+          });
           return false;
         }
 
         // Initial default boot call only: surface an error if root cannot be loaded
-        setAppError(data?.error || 'Unable to load network member data.');
+        showError(data?.error || 'Unable to load network member data.', {
+          title: 'Failed to Load Member',
+          onRetry: () => loadPreviewMember(trimmed, enterPreviewMode, navigateToDashboard),
+        });
         return false;
       } catch (err) {
         if (seq !== previewLoadSeqRef.current) return false;
         console.warn('Failed to load member:', err);
         if (!cached?.user) {
-          setAppError('Unable to reach the server. Please try again.');
+          showError(err, {
+            title: 'Connection Issue',
+            fallback: 'Unable to reach the server. Please try again.',
+            onRetry: () => loadPreviewMember(trimmed, enterPreviewMode, navigateToDashboard),
+          });
         }
         return Boolean(cached?.user);
       } finally {
@@ -341,40 +359,66 @@ function AppContent() {
         }
       }
     },
-    [setActiveTab]
+    [setActiveTab, showError, showWarning]
   );
 
-  // Initial load + visibility-aware pool polling (NO background wallet balance polling)
+  // Boot config immediately; defer stats/member/secondary prefetches until leaving landing page
   useEffect(() => {
     loadPlatformData();
-    loadPoolMetrics();
-    loadPreviewMember('1', false, false);
+  }, [loadPlatformData]);
 
-    // Silently warm cache for secondary tabs during idle moment so first switch is instant
+  // Lazy-load root member & secondary tab caches only when user enters the app (zero wasted load on landing bounces)
+  useEffect(() => {
+    if (activeTab === 'landing') return;
+    if (!hasLoadedRootRef.current) {
+      hasLoadedRootRef.current = true;
+      loadPreviewMember('1', false, false);
+    }
+    if (hasWarmedAppRef.current) return;
+    hasWarmedAppRef.current = true;
+
     const prefetchTimer = window.setTimeout(() => {
-      prefetchJson(
-        `/api/matrix/slot-detail?id=1&level=1&traceOffset=0&traceLimit=50`,
-        'slot:1:1',
-        true
-      );
-      prefetchJson(
-        `/api/market/ohlcv?pool=${encodeURIComponent(VERIFIED_POOL_ADDRESS)}&token=${encodeURIComponent(OFFICIAL_AIQX_MINT)}&timeframe=day&aggregate=1&limit=300&currency=usd`,
-        `ohlcv:${VERIFIED_POOL_ADDRESS}:1D`,
-        false
-      );
-      prefetchJson(`/api/team/picture/1?summary=1`, 'team:summary:1', false);
+      if (activeTab === 'dashboard' || activeTab === 'tiers') {
+        prefetchJson(
+          `/api/matrix/slot-detail?id=1&level=1&traceOffset=0&traceLimit=50`,
+          'slot:1:1',
+          true
+        );
+        prefetchJson(`/api/team/picture/1?summary=1`, 'team:summary:1', false);
+      }
+      if (activeTab === 'terminal') {
+        prefetchJson(
+          `/api/market/ohlcv?pool=${encodeURIComponent(VERIFIED_POOL_ADDRESS)}&token=${encodeURIComponent(OFFICIAL_AIQX_MINT)}&timeframe=day&aggregate=1&limit=300&currency=usd`,
+          `ohlcv:${VERIFIED_POOL_ADDRESS}:1D`,
+          false
+        );
+      }
       prefetchJson('/api/token/details', 'token:details', true);
-      prefetchJson('/api/stats', 'platform:stats', false);
-    }, 450);
+    }, 600);
+
+    return () => {
+      window.clearTimeout(prefetchTimer);
+    };
+  }, [activeTab, loadPreviewMember]);
+
+  // Visibility-aware 60s pool polling ONLY on tabs that actually display market prices
+  useEffect(() => {
+    const isPriceTab =
+      activeTab === 'dashboard' || activeTab === 'terminal' || activeTab === 'token-info';
+    if (!isPriceTab) return;
+
+    if (Date.now() - lastPoolFetchRef.current >= 45_000) {
+      loadPoolMetrics();
+    }
 
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       loadPoolMetrics();
-    }, 30_000);
+    }, 60_000);
 
     const handleVisibilityChange = () => {
       if (typeof document !== 'undefined' && !document.hidden) {
-        if (Date.now() - lastPoolFetchRef.current >= 30_000) {
+        if (Date.now() - lastPoolFetchRef.current >= 60_000) {
           loadPoolMetrics();
         }
       }
@@ -382,11 +426,10 @@ function AppContent() {
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
-      window.clearTimeout(prefetchTimer);
       clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [loadPlatformData, loadPoolMetrics, loadPreviewMember]);
+  }, [activeTab, loadPoolMetrics]);
 
   // Fetch Balances & User Status ONLY on connect, explicit manual refresh, or post-confirmed action
   const loadUserData = useCallback(async (forceFreshBalance = false) => {
@@ -446,9 +489,13 @@ function AppContent() {
     } catch (err) {
       if (seq !== userLoadSeqRef.current) return;
       console.warn('Error fetching user data:', err);
-      setAppError('Unable to refresh wallet account data.');
+      showError(err, {
+        title: 'Account Sync Failed',
+        fallback: 'Unable to refresh wallet account data.',
+        onRetry: () => loadUserData(true),
+      });
     }
-  }, [publicKey]);
+  }, [publicKey, showError]);
 
   // Always sync on both connect and disconnect so stale wallet state is cleared
   useEffect(() => {
@@ -458,7 +505,7 @@ function AppContent() {
   const handlePreviewSubmit = (idOrWallet: string) => {
     const trimmed = idOrWallet.trim();
     if (!trimmed) {
-      setAppError('Enter a valid member ID or wallet address.');
+      showWarning('Enter a valid member ID or wallet address.', { title: 'Invalid Input' });
       return;
     }
     setPreviewIdInput(trimmed);
@@ -468,7 +515,6 @@ function AppContent() {
   const handleClearPreview = () => {
     setIsPreviewMode(false);
     setPreviewIdInput('');
-    setAppError(null);
     if (userData) {
       setPreviewUserData(null);
       setPreviewEarningsData(null);
@@ -502,14 +548,13 @@ function AppContent() {
   const handleActivateTier = async (tierConfig: { level: number; entryFee: number }) => {
     if (activatingTierRef.current) return;
     if (isReadOnlyAccount || !userData || !publicKey) {
-      setAppError('Connect this member wallet to unlock tiers.');
+      showWarning('Connect this member wallet to unlock tiers.', { title: 'Wallet Required' });
       return;
     }
 
     activatingTierRef.current = true;
     try {
       setIsActivatingTier(true);
-      setAppError(null);
 
       // 1. Fetch exact crossover/Treasury distribution from server
       const distRes = await fetch(
@@ -517,7 +562,9 @@ function AppContent() {
       );
       const distData = await distRes.json().catch(() => null);
       if (!distRes.ok || !distData?.success || !distData?.distribution) {
-        setAppError(distData?.error || 'Could not compute tier payout split.');
+        showError(distData?.error || 'Could not compute tier payout split.', {
+          title: 'Tier Check Failed',
+        });
         return;
       }
 
@@ -556,12 +603,19 @@ function AppContent() {
         clearFastCacheByPrefix('slot:');
         await Promise.all([loadUserData(true), loadPlatformData(), loadPoolMetrics()]);
         setActiveTab('tiers');
+        showSuccess(`Tier ${tierConfig.level} is now active on your account.`, {
+          title: 'Tier Unlocked',
+        });
       } else {
-        setAppError(data?.error || 'Unable to verify this tier unlock on-chain.');
+        showError(data?.error || 'Unable to verify this tier unlock on-chain.', {
+          title: 'Verification Failed',
+        });
       }
     } catch (err: any) {
       console.warn('Error activating tier:', err);
-      setAppError(err?.message || 'Transaction cancelled or network error while unlocking tier.');
+      showError(err, {
+        fallback: 'Transaction cancelled or network error while unlocking tier.',
+      });
     } finally {
       activatingTierRef.current = false;
       setIsActivatingTier(false);
@@ -601,6 +655,13 @@ function AppContent() {
         aiqxBalance={aiqxBalance}
         solBalance={solBalance}
         onOpenTokenGuide={() => setActiveTab('token-info')}
+        onOpenTerms={() => {
+          setOpenTermsNonce((n) => n + 1);
+          setActiveTab('docs');
+          if (typeof window !== 'undefined') {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }
+        }}
         previewIdInput={previewIdInput}
         setPreviewIdInput={setPreviewIdInput}
         onPreviewSubmit={handlePreviewSubmit}
@@ -611,45 +672,6 @@ function AppContent() {
         poolMetrics={poolMetrics}
         onRefreshPool={loadPoolMetrics}
       />
-
-      {(notice || appError) && (
-        <div className="fixed top-16 inset-x-0 z-30 pointer-events-none flex flex-col">
-          {notice && (
-            <div className="pointer-events-auto bg-[#11161E]/95 backdrop-blur-md border-b border-[#F5A623]/30 px-4 py-2.5 text-xs text-[#E6EDF3] flex items-center justify-between shadow-lg">
-              <div className="flex items-center gap-2 max-w-4xl min-w-0">
-                <AlertTriangle className="w-4 h-4 text-[#F5A623] shrink-0" />
-                <span className="leading-relaxed truncate">{notice}</span>
-              </div>
-              <button
-                type="button"
-                onClick={clearNotice}
-                className="ml-4 px-2.5 py-0.5 rounded bg-[#1E2533] hover:bg-[#2A3448] text-white font-mono cursor-pointer transition-colors text-[11px] shrink-0"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-
-          {appError && (
-            <div
-              role="alert"
-              className="pointer-events-auto bg-[#1F1417]/95 backdrop-blur-md border-b border-[#3D2229] px-4 py-2.5 text-xs text-rose-200 flex items-center justify-between shadow-lg"
-            >
-              <div className="flex items-center gap-2 max-w-4xl min-w-0">
-                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-                <span className="leading-relaxed truncate">{appError}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAppError(null)}
-                className="ml-4 px-2.5 py-0.5 rounded bg-[#2D1D22] hover:bg-[#3D272E] text-white font-mono cursor-pointer transition-colors text-[11px] shrink-0"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-        </div>
-      )}
 
       {/* Clean Full-Width Main Viewport */}
       <main
@@ -786,6 +808,7 @@ function AppContent() {
           <div className={activeTab === 'docs' ? '' : 'hidden'}>
             <DocsSection
               config={config}
+              openTermsNonce={openTermsNonce}
               onNavigateToGrowth={() => setActiveTab('tiers')}
               onNavigateToJoin={() => setIsJoinModalOpen(true)}
               onBack={() => setActiveTab('dashboard')}
@@ -858,10 +881,23 @@ function AppContent() {
           activeTab === 'landing' ? '' : 'border-t border-[#1E2533]'
         }`}
       >
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col items-center justify-center text-center">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col items-center justify-center text-center gap-5">
           <p className="text-3xl sm:text-5xl md:text-6xl font-extrabold tracking-[-0.03em] leading-none text-white select-none">
             AIQX <span className="text-[#F5A623]">FOUNDATION</span>
           </p>
+          <button
+            type="button"
+            onClick={() => {
+              setOpenTermsNonce((n) => n + 1);
+              setActiveTab('docs');
+              if (typeof window !== 'undefined') {
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }
+            }}
+            className="text-xs font-medium text-[#6E7681] hover:text-[#F5A623] transition-colors cursor-pointer"
+          >
+            Terms of Service
+          </button>
         </div>
       </footer>
     </div>
@@ -870,8 +906,10 @@ function AppContent() {
 
 export default function App() {
   return (
-    <WalletProvider rpcUrl={getDefaultRpcProxyUrl()}>
-      <AppContent />
-    </WalletProvider>
+    <ToastProvider>
+      <WalletProvider rpcUrl={getDefaultRpcProxyUrl()}>
+        <AppContent />
+      </WalletProvider>
+    </ToastProvider>
   );
 }

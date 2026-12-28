@@ -16,6 +16,7 @@ import { AppConfig, formatAddress, getExplorerUrl, isLikelySolanaSignature } fro
 import { UserRecord } from '../lib/referral-engine';
 import { GROWTH_TIERS, getGrowthTier } from '../lib/tiers';
 import { getFastCache, setFastCache } from '../lib/fastCache';
+import { useToast } from './AppToastProvider';
 
 interface PayoutTraceLeg {
   recipientId: number | null;
@@ -232,6 +233,7 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
   const [loading, setLoading] = useState(false);
   const [loadingMoreTraces, setLoadingMoreTraces] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { showError, showWarning } = useToast();
   const [copiedWallet, setCopiedWallet] = useState<string | null>(null);
   const [expandedTraceId, setExpandedTraceId] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
@@ -270,19 +272,32 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
         setFastCache(slotCacheKey, data, { persist: true });
         setDetail(data);
       } else if (!cached?.slot) {
-        setError(data?.error || 'Unable to load tier data');
+        const msg = data?.error || 'Unable to load tier data.';
+        setError(msg);
+        showError(msg, {
+          title: 'Tier Load Failed',
+          onRetry: () => {
+            void fetchTierDetail();
+          },
+        });
       }
-    } catch {
+    } catch (err) {
       if (seq !== requestSeqRef.current) return;
       if (!cached?.slot) {
         setError('Connection error');
+        showError(err || 'Unable to load tier data.', {
+          title: 'Connection Issue',
+          onRetry: () => {
+            void fetchTierDetail();
+          },
+        });
       }
     } finally {
       if (seq === requestSeqRef.current) {
         setLoading(false);
       }
     }
-  }, [memberId, selectedLevel, slotCacheKey]);
+  }, [memberId, selectedLevel, slotCacheKey, showError]);
 
   const handleLoadMoreTraces = useCallback(async () => {
     if (loadingMoreTraces || !detail?.tracePagination?.hasMore) return;
@@ -306,13 +321,22 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
             tracePagination: data.tracePagination,
           };
         });
+      } else {
+        showError(data?.error || 'Unable to load more activity events.', {
+          title: 'History Load Failed',
+        });
       }
+    } catch (err) {
+      if (seq !== requestSeqRef.current) return;
+      showError(err || 'Unable to load more activity events.', {
+        title: 'Connection Issue',
+      });
     } finally {
       if (seq === requestSeqRef.current) {
         setLoadingMoreTraces(false);
       }
     }
-  }, [detail, loadingMoreTraces, memberId, selectedLevel]);
+  }, [detail, loadingMoreTraces, memberId, selectedLevel, showError]);
 
   useEffect(() => {
     setExpandedTraceId(null);
@@ -331,7 +355,9 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
         copyTimerRef.current = null;
       }, 1600);
     } catch {
-      // Ignore clipboard permission errors
+      showWarning('Unable to copy to clipboard. Please select and copy the address manually.', {
+        title: 'Copy Blocked',
+      });
     }
   };
 

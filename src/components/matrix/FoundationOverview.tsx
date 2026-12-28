@@ -192,8 +192,7 @@ export const FoundationOverview: FC<FoundationOverviewProps> = ({
               </span>
             </div>
             <div className="flex items-center justify-between font-mono text-xs text-[#8B949E]">
-              <span>Protected Root (ID #1)</span>
-              <span className="text-[11px] text-[#6E7681]">Hidden for owner privacy</span>
+              <span>ID #1</span>
             </div>
           </div>
         </div>

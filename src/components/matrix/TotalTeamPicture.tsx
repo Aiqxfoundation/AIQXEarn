@@ -15,6 +15,7 @@ import {
 import { UserRecord } from '../../lib/referral-engine';
 import { AppConfig, formatAddress, getExplorerUrl } from '../../lib/solana';
 import { GROWTH_TIERS } from '../../lib/tiers';
+import { useToast } from '../AppToastProvider';
 
 interface TeamNode {
   id: number;
@@ -239,9 +240,11 @@ const ExplorerColumn: FC<ExplorerColumnProps> = ({
                       >
                         ID {node.id}
                       </span>
-                      <span className="font-mono text-[11px] text-[#6E7681] truncate">
-                        {node.wallet ? formatAddress(node.wallet, 4) : 'Protected'}
-                      </span>
+                      {node.wallet && (
+                        <span className="font-mono text-[11px] text-[#6E7681] truncate">
+                          {formatAddress(node.wallet, 4)}
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-3">
                       <TierBars activeLevels={node.activeLevels || []} showCount />
@@ -298,6 +301,7 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
   onPreviewMemberId,
   onBack,
 }) => {
+  const { showError, showWarning } = useToast();
   const [viewMode, setViewMode] = useState<'tree' | 'members'>('tree');
   const [viewedTarget, setViewedTarget] = useState<string | null>(null);
   const [jumpInput, setJumpInput] = useState<string>('');
@@ -397,12 +401,16 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
         if (seq !== colSeqRef.current[column]) return;
 
         if (!res.ok || !json?.success) {
+          const msg = json?.error || 'Could not load members.';
           setColState((prev) => ({
             ...prev,
             loading: false,
             loadingMore: false,
-            error: json?.error || 'Could not load members.',
+            error: msg,
           }));
+          if (append || forceFresh) {
+            showError(msg, { title: 'Community Load Failed' });
+          }
           return;
         }
 
@@ -424,15 +432,19 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
         });
       } catch (err: any) {
         if (seq !== colSeqRef.current[column]) return;
+        const msg = err?.message || 'Unable to load branch.';
         setColState((prev) => ({
           ...prev,
           loading: false,
           loadingMore: false,
-          error: err?.message || 'Unable to load branch.',
+          error: msg,
         }));
+        if (append || forceFresh) {
+          showError(err || msg, { title: 'Connection Issue' });
+        }
       }
     },
-    []
+    [showError]
   );
 
   // Load lightweight summary (?summary=1) + first page of L1 children
@@ -453,8 +465,18 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
         if (seq !== summarySeqRef.current) return;
 
         if (!res.ok || !json?.success) {
-          setSummaryError(json?.error || 'Member not found.');
+          const msg = json?.error || 'Member not found.';
+          setSummaryError(msg);
           setSummaryLoading(false);
+          showError(msg, {
+            title: res.status === 404 ? 'Member Not Found' : 'Community Load Failed',
+            onRetry:
+              res.status === 404
+                ? undefined
+                : () => {
+                    void loadRootSummary(target, true);
+                  },
+          });
           return;
         }
 
@@ -484,11 +506,18 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
         }
       } catch (err: any) {
         if (seq !== summarySeqRef.current) return;
-        setSummaryError(err?.message || 'Unable to load community summary.');
+        const msg = err?.message || 'Unable to load community summary.';
+        setSummaryError(msg);
         setSummaryLoading(false);
+        showError(err || msg, {
+          title: 'Connection Issue',
+          onRetry: () => {
+            void loadRootSummary(target, true);
+          },
+        });
       }
     },
-    [activeRootTarget, fetchChildrenPage]
+    [activeRootTarget, fetchChildrenPage, showError]
   );
 
   useEffect(() => {
@@ -516,11 +545,18 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
       if (seq !== membersSeqRef.current) return;
 
       if (!res.ok || !json?.success) {
+        const msg = json?.error || 'Could not load members.';
         setMembersState({
           rows: [],
           totalFiltered: 0,
           loading: false,
-          error: json?.error || 'Could not load members.',
+          error: msg,
+        });
+        showError(msg, {
+          title: 'Members Load Failed',
+          onRetry: () => {
+            void fetchMembersPage();
+          },
         });
         return;
       }
@@ -537,14 +573,21 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
       });
     } catch (err: any) {
       if (seq !== membersSeqRef.current) return;
+      const msg = err?.message || 'Unable to load members.';
       setMembersState({
         rows: [],
         totalFiltered: 0,
         loading: false,
-        error: err?.message || 'Unable to load members.',
+        error: msg,
+      });
+      showError(err || msg, {
+        title: 'Connection Issue',
+        onRetry: () => {
+          void fetchMembersPage();
+        },
       });
     }
-  }, [viewMode, activeRootTarget, lineFilter, debouncedQuery, membersPage]);
+  }, [viewMode, activeRootTarget, lineFilter, debouncedQuery, membersPage, showError]);
 
   useEffect(() => {
     fetchMembersPage();
@@ -625,7 +668,9 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
       setCopiedWallet(addr);
       window.setTimeout(() => setCopiedWallet(null), 1600);
     } catch {
-      // ignore clipboard errors
+      showWarning('Unable to copy to clipboard. Please copy the address manually.', {
+        title: 'Copy Blocked',
+      });
     }
   };
 
@@ -980,10 +1025,10 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                     </span>
                     <span aria-hidden="true" className="text-[#364152]">/</span>
                     <span className="text-[#F5A623] font-medium">{selectedMember.line}</span>
-                    <span aria-hidden="true" className="text-[#364152]">/</span>
-                    <div className="inline-flex items-center gap-1.5 font-mono text-[#8B949E]">
-                      {selectedMember.wallet ? (
-                        <>
+                    {selectedMember.wallet && (
+                      <>
+                        <span aria-hidden="true" className="text-[#364152]">/</span>
+                        <div className="inline-flex items-center gap-1.5 font-mono text-[#8B949E]">
                           <span>{formatAddress(selectedMember.wallet)}</span>
                           <button
                             type="button"
@@ -1006,11 +1051,9 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
                           </a>
-                        </>
-                      ) : (
-                        <span className="text-[#6E7681]">Protected</span>
-                      )}
-                    </div>
+                        </div>
+                      </>
+                    )}
                     {selectedMember.joinTime && (
                       <>
                         <span aria-hidden="true" className="text-[#364152] hidden sm:inline">/</span>
@@ -1207,7 +1250,7 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                                   </a>
                                 </>
                               ) : (
-                                <span className="text-[#6E7681]">Protected</span>
+                                <span className="text-[#6E7681]">—</span>
                               )}
                             </div>
                           </td>

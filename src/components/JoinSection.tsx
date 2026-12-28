@@ -17,6 +17,7 @@ import {
   OFFICIAL_TREASURY_WALLET,
 } from '../lib/solana';
 import { ReferralDistribution, isValidSolanaAddress } from '../lib/referral-engine';
+import { useToast, formatFriendlyError } from './AppToastProvider';
 
 interface JoinSectionProps {
   config: AppConfig;
@@ -43,6 +44,7 @@ export const JoinSection: FC<JoinSectionProps> = ({
 }) => {
   const { publicKey, sendTransaction } = useWallet();
   const { connection } = useConnection();
+  const { showError, showSuccess } = useToast();
 
   const [referralInput, setReferralInput] = useState<string>(initialReferral || '1');
   const [resolvedSponsorUser, setResolvedSponsorUser] = useState<any | null>(null);
@@ -122,10 +124,12 @@ export const JoinSection: FC<JoinSectionProps> = ({
 
     if (aiqxBalance < 100) {
       setValidationError('Need 100 AIQX');
+      showError('Need 100 AIQX to activate Starter tier.', { title: 'Insufficient AIQX' });
       return;
     }
     if (solBalance < 0.005) {
       setValidationError('Need ~0.005 SOL');
+      showError('Need ~0.005 SOL for network fees.', { title: 'Insufficient SOL' });
       return;
     }
 
@@ -177,12 +181,20 @@ export const JoinSection: FC<JoinSectionProps> = ({
       setSuccessTx(signature);
       if (verifyData.user?.id) setRegisteredMemberId(verifyData.user.id);
       setStatusStep('Joined');
+      showSuccess(
+        verifyData.user?.id
+          ? `Welcome! Your Member ID is #${verifyData.user.id}.`
+          : 'Welcome to the AIQX Network.',
+        { title: 'Registration Complete' }
+      );
       onRefreshBalances();
 
       setTimeout(() => onJoinSuccess(), 1400);
     } catch (err: any) {
       setStatusStep('');
-      setValidationError(err?.message || 'Transaction cancelled or failed');
+      const friendly = formatFriendlyError(err, 'Transaction cancelled or failed.');
+      setValidationError(friendly.message);
+      showError(err, { fallback: 'Transaction cancelled or failed.' });
     } finally {
       isSubmittingRef.current = false;
       setIsSubmitting(false);
@@ -270,7 +282,9 @@ export const JoinSection: FC<JoinSectionProps> = ({
               <span>
                 ID <span className="text-[#F5A623] font-semibold">{resolvedSponsorUser.id || 1}</span>
               </span>
-              <span>{resolvedSponsorUser.wallet ? formatAddress(resolvedSponsorUser.wallet, 4) : 'Protected Root'}</span>
+              {resolvedSponsorUser.wallet && (
+                <span>{formatAddress(resolvedSponsorUser.wallet, 4)}</span>
+              )}
             </>
           ) : null}
         </div>

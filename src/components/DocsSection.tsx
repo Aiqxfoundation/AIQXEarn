@@ -1,15 +1,14 @@
-import React, { FC, useState } from 'react';
+import React, { FC, useState, useEffect } from 'react';
 import {
   Copy,
   Check,
   ExternalLink,
   ArrowLeft,
   ArrowRight,
-  ArrowUp,
+  ArrowDown,
   Download,
 } from 'lucide-react';
 import { AppConfig, getExplorerUrl, formatAddress } from '../lib/solana';
-import { OFFICIAL_TREASURY_WALLET } from '../lib/referral-engine';
 import { OFFICIAL_AIQX_MINT, VERIFIED_POOL_ADDRESS } from '../lib/marketData';
 import { GROWTH_TIERS } from '../lib/tiers';
 import { downloadGuideBookPdf } from '../lib/guidePdfGenerator';
@@ -19,6 +18,7 @@ interface DocsSectionProps {
   onNavigateToGrowth?: () => void;
   onNavigateToJoin?: () => void;
   onBack?: () => void;
+  openTermsNonce?: number;
 }
 
 type DocId =
@@ -28,7 +28,8 @@ type DocId =
   | 'rewards'
   | 'renewals'
   | 'treasury'
-  | 'token';
+  | 'token'
+  | 'terms';
 
 interface DocItem {
   id: DocId;
@@ -48,7 +49,7 @@ const DOC_NAV: DocItem[] = [
     id: 'quickstart',
     group: 'Overview',
     title: 'Quick Start',
-    toc: ['Prerequisites', 'Join in 3 Steps', 'Invite Link'],
+    toc: ['Prerequisites', 'Join in 3 Steps'],
   },
   {
     id: 'tiers',
@@ -72,13 +73,26 @@ const DOC_NAV: DocItem[] = [
     id: 'treasury',
     group: 'Protocol',
     title: 'Treasury Policy',
-    toc: ['Allocation Rule', 'Verified Address'],
+    toc: ['Allocation Rule'],
   },
   {
     id: 'token',
     group: 'Protocol',
     title: 'Token & Pool',
     toc: ['SPL Specifications', 'Contract Addresses'],
+  },
+  {
+    id: 'terms',
+    group: 'Protocol',
+    title: 'Terms of Service',
+    toc: [
+      'Network Purpose',
+      'Asset Volatility & Valuation',
+      'No Pyramid or Get-Rich Scheme',
+      'No Guaranteed Returns',
+      'Limitation of Liability',
+      'Your Choice, Your Risk',
+    ],
   },
 ];
 
@@ -153,8 +167,18 @@ export const DocsSection: FC<DocsSectionProps> = ({
   onNavigateToGrowth,
   onNavigateToJoin,
   onBack,
+  openTermsNonce = 0,
 }) => {
-  const [activeId, setActiveId] = useState<DocId>('introduction');
+  const [activeId, setActiveId] = useState<DocId>(openTermsNonce > 0 ? 'terms' : 'introduction');
+
+  useEffect(() => {
+    if (openTermsNonce > 0) {
+      setActiveId('terms');
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }
+  }, [openTermsNonce]);
 
   const activeIndex = DOC_NAV.findIndex((d) => d.id === activeId);
   const currentDoc = DOC_NAV[activeIndex] || DOC_NAV[0];
@@ -258,7 +282,7 @@ export const DocsSection: FC<DocsSectionProps> = ({
                     AIQX Network Documentation
                   </h1>
                   <p className="text-[15px] text-[#8B949E] leading-relaxed max-w-2xl">
-                    Community-driven invite-to-earn protocol on Solana with instant peer-to-peer SPL settlement.
+                    Decentralized peer-to-peer value distribution with zero intermediaries or third-party control.
                   </p>
                 </div>
                 <button
@@ -381,25 +405,6 @@ export const DocsSection: FC<DocsSectionProps> = ({
                     </li>
                   ))}
                 </ol>
-              </section>
-
-              <section className="space-y-3">
-                <h2 className="text-lg font-semibold text-white tracking-tight">Invite Link</h2>
-                <div className="rounded-xl bg-[#0D1117] border border-[#1E2533] px-4 py-3 font-mono text-xs text-[#C9D1D9]">
-                  https://aiqx.network/?ref=<span className="text-[#F5A623] font-semibold">{'{YOUR_MEMBER_ID}'}</span>
-                </div>
-                {onNavigateToJoin && (
-                  <div className="pt-2">
-                    <button
-                      type="button"
-                      onClick={onNavigateToJoin}
-                      className="px-5 py-2.5 rounded-lg bg-[#F5A623] hover:bg-[#e59917] text-[#0B0E11] text-xs font-bold inline-flex items-center gap-2 transition-colors cursor-pointer"
-                    >
-                      <span>Open Join Flow</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                )}
               </section>
             </div>
           )}
@@ -619,12 +624,12 @@ export const DocsSection: FC<DocsSectionProps> = ({
                     <div className="text-[#8B949E] text-[11px]">Member</div>
                     <div className="font-semibold text-white mt-0.5">Unlocks Tier 3</div>
                   </div>
-                  <ArrowUp className="w-4 h-4 text-[#6E7681] sm:rotate-90 shrink-0" />
+                  <ArrowDown className="w-4 h-4 text-[#6E7681] sm:-rotate-90 shrink-0" />
                   <div className="px-4 py-2.5 rounded-lg bg-[#0B0E11] border border-[#1E2533] text-center w-full sm:w-auto opacity-70">
                     <div className="text-[#8B949E] text-[11px]">Direct Sponsor</div>
                     <div className="font-medium text-[#C9D1D9] mt-0.5">Tier 3 Locked</div>
                   </div>
-                  <ArrowUp className="w-4 h-4 text-[#F5A623] sm:rotate-90 shrink-0" />
+                  <ArrowDown className="w-4 h-4 text-[#F5A623] sm:-rotate-90 shrink-0" />
                   <div className="px-4 py-2.5 rounded-lg bg-[#F5A623]/10 border border-[#F5A623]/40 text-center w-full sm:w-auto">
                     <div className="text-[#F5A623] text-[11px]">Active Upline</div>
                     <div className="font-semibold text-white mt-0.5">Receives Reward</div>
@@ -682,15 +687,6 @@ export const DocsSection: FC<DocsSectionProps> = ({
                   </div>
                 </div>
               </section>
-
-              <section className="space-y-3">
-                <h2 className="text-lg font-semibold text-white tracking-tight">Verified Address</h2>
-                <AddressBlock
-                  label="Treasury Wallet (Solana)"
-                  address={OFFICIAL_TREASURY_WALLET}
-                  explorerUrl={getExplorerUrl(OFFICIAL_TREASURY_WALLET, 'address', config.network)}
-                />
-              </section>
             </div>
           )}
 
@@ -738,6 +734,114 @@ export const DocsSection: FC<DocsSectionProps> = ({
                   address={VERIFIED_POOL_ADDRESS}
                   explorerUrl={getExplorerUrl(VERIFIED_POOL_ADDRESS, 'address', 'mainnet-beta')}
                 />
+              </section>
+            </div>
+          )}
+
+          {/* ── 8. TERMS OF SERVICE ── */}
+          {activeId === 'terms' && (
+            <div className="space-y-9">
+              <header className="space-y-3 pb-7 border-b border-[#1E2533]">
+                <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
+                  Terms of Service
+                </h1>
+                <p className="text-[15px] text-[#8B949E] leading-relaxed max-w-2xl">
+                  Risk disclosure, non-guaranteed value notice, and participation terms for the
+                  AIQX decentralized network.
+                </p>
+              </header>
+
+              <div className="rounded-xl bg-[#F5A623]/[0.06] border border-[#F5A623]/30 px-5 py-4 text-sm text-[#E6EDF3] leading-7">
+                By connecting a wallet, buying, selling, holding, trading, joining, building,
+                earning, or otherwise interacting with AIQX tokens or this platform, you confirm
+                that you have read, understood, and voluntarily accepted these terms and all risks
+                involved in digital assets.
+              </div>
+
+              <section className="space-y-3">
+                <h2 className="text-lg font-semibold text-white tracking-tight">1. Network Purpose</h2>
+                <p className="text-sm text-[#C9D1D9] leading-7">
+                  The sole purpose of this platform is to coordinate a decentralized community
+                  network so participants can build teams and grow together. AIQX is a completely
+                  decentralized, non-profit peer-to-peer system—not a company, investment fund,
+                  financial institution, or managed business model.
+                </p>
+              </section>
+
+              <section className="space-y-3">
+                <h2 className="text-lg font-semibold text-white tracking-tight">
+                  2. Asset Volatility &amp; Market Valuation
+                </h2>
+                <p className="text-sm text-[#C9D1D9] leading-7">
+                  AIQX is a highly volatile digital asset. Like all cryptocurrencies and altcoins,
+                  its market price can fluctuate sharply in either direction—including dropping to
+                  zero. All token value depends strictly on ecosystem growth, open-market demand,
+                  token valuation, community marketing, and overall price performance. No future
+                  value, price floor, or liquidity is guaranteed.
+                </p>
+              </section>
+
+              <section className="space-y-3">
+                <h2 className="text-lg font-semibold text-white tracking-tight">
+                  3. Not a Pyramid Scheme or Get-Rich-Quick Plan
+                </h2>
+                <p className="text-sm text-[#C9D1D9] leading-7">
+                  This platform is <strong className="text-white">not</strong> a pyramid scheme,
+                  Ponzi scheme, &ldquo;get rich quick&rdquo; program, overnight success plan, or
+                  promised-income business model. It offers no passive interest, fixed yield, or
+                  guaranteed financial return of any kind.
+                </p>
+              </section>
+
+              <section className="space-y-3">
+                <h2 className="text-lg font-semibold text-white tracking-tight">
+                  4. No Guaranteed Returns or Share Value
+                </h2>
+                <p className="text-sm text-[#C9D1D9] leading-7">
+                  Any AIQX tokens earned through network activity, purchased on the open market,
+                  held in your wallet, or representing any share of the AIQX token supply carry
+                  zero guarantee of future worth or purchasing power. Participation involves real
+                  financial risk, including the possible loss of all value committed.
+                </p>
+              </section>
+
+              <section className="space-y-3">
+                <h2 className="text-lg font-semibold text-white tracking-tight">
+                  5. Limitation of Liability
+                </h2>
+                <div className="rounded-xl border border-[#1E2533] divide-y divide-[#1E2533] text-sm">
+                  {[
+                    {
+                      k: 'Zero Liability',
+                      v: 'No owner, developer, contributor, leader, marketer, member, upline, or downline is responsible for any financial loss, price drop, or missed outcome.',
+                    },
+                    {
+                      k: 'No Custody',
+                      v: 'All interactions settle directly peer-to-peer between wallets. Nobody holds, insures, or guarantees your tokens.',
+                    },
+                    {
+                      k: 'No Advice',
+                      v: 'Nothing on this platform constitutes financial, investment, legal, or tax advice.',
+                    },
+                  ].map((row) => (
+                    <div key={row.k} className="px-5 py-3.5 grid grid-cols-1 sm:grid-cols-[160px_1fr] gap-1 sm:gap-4">
+                      <span className="font-medium text-white">{row.k}</span>
+                      <span className="text-[#8B949E] leading-relaxed">{row.v}</span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              <section className="space-y-3">
+                <h2 className="text-lg font-semibold text-white tracking-tight">
+                  6. Your Choice, Your Risk
+                </h2>
+                <p className="text-sm text-[#C9D1D9] leading-7">
+                  Whether you choose to buy, sell, hold, trade, join, build a team, earn, or take
+                  any other action with AIQX tokens is strictly your independent decision. The
+                  profit is yours, and the loss is yours. Nobody else carries any risk on your
+                  behalf—participate only with what you fully understand and can afford to lose.
+                </p>
               </section>
             </div>
           )}

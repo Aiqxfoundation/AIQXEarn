@@ -1828,15 +1828,18 @@ export const LandingHero: FC<LandingHeroProps> = memo(({
         <div className="relative z-10 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-10 pb-[280px] sm:pb-[320px] lg:py-20 pointer-events-none">
           <div className="max-w-xl space-y-8">
             <div className="space-y-5">
-              <h1 className="text-[clamp(2.5rem,4.7vw,4.25rem)] font-bold tracking-[-0.04em] leading-[1.04] text-white [text-wrap:balance]">
+              <h1 className="text-[clamp(2.5rem,4.7vw,4.25rem)] font-bold tracking-[-0.04em] leading-[1.06] text-white [text-wrap:balance]">
                 Decentralized Network.
                 <br />
-                Shared Ownership.
+                <span className="bg-gradient-to-r from-[#F5A623] via-[#FDE6A4] to-[#E59917] bg-clip-text text-transparent tracking-[-0.03em]">
+                  Build. Grow. Earn.
+                </span>
               </h1>
 
               <p className="text-[15px] sm:text-base text-[#8B949E] leading-[1.72] max-w-[46ch]">
-                An open foundation network engineered without central custody—where participants hold
-                sovereign identity, govern their participation directly, and settle value peer-to-peer.
+                AIQX is a decentralized networking platform built for direct participation. Retain
+                full ownership of your network, expand transparently, and receive instant
+                peer-to-peer rewards.
               </p>
             </div>
 
@@ -1847,7 +1850,7 @@ export const LandingHero: FC<LandingHeroProps> = memo(({
                   onClick={onDashboardClick}
                   className="h-11 px-6 rounded-lg bg-[#F5A623] hover:bg-[#e59917] text-[#0B0E11] text-sm font-bold inline-flex items-center gap-2 transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60"
                 >
-                  <span>Open Dashboard</span>
+                  <span>Launch Dashboard</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               ) : (
@@ -1879,14 +1882,14 @@ export const LandingHero: FC<LandingHeroProps> = memo(({
         {/* Band 2: Foundation Goal & Visual Shift From Custody to Mesh */}
         <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
           <div className="lg:col-span-5 space-y-4">
-            <p className="text-xs font-medium text-[#7D8590]">Decentralization Vision</p>
+            <p className="text-xs font-medium text-[#7D8590]">Network Architecture</p>
             <h2 className="text-2xl sm:text-3xl font-bold tracking-tight leading-[1.18] text-white [text-wrap:balance]">
-              Built so no single entity holds the keys.
+              Designed without central custody.
             </h2>
             <p className="text-[15px] text-[#8B949E] leading-[1.72] max-w-[42ch]">
-              Legacy platforms concentrate assets, records, and control behind private
-              intermediaries. The AIQX Network replaces central bottlenecks with direct peer-to-peer
-              ownership across an open, verifiable mesh.
+              Conventional platforms concentrate funds, records, and permissions behind private
+              operators. AIQX replaces central intermediaries with direct peer-to-peer coordination
+              settled transparently on-chain.
             </p>
           </div>
 
@@ -1906,23 +1909,23 @@ export const LandingHero: FC<LandingHeroProps> = memo(({
             {[
               {
                 kind: 'identity' as const,
-                title: 'Sovereign Ownership',
-                text: 'Every wallet retains full custody of its assets, position, and participation—never held inside a foundation vault or intermediary account.',
+                title: 'Self-Custodial Control',
+                text: 'Your wallet retains complete custody of assets, network position, and rewards at all times, with zero funds held in pooled or intermediary accounts.',
               },
               {
                 kind: 'direct' as const,
-                title: 'Direct Peer Settlement',
-                text: 'Value routes wallet-to-wallet in atomic on-chain transactions, removing pooled balances, manual approvals, and settlement delays.',
+                title: 'Instant On-Chain Settlement',
+                text: 'Distributions execute wallet-to-wallet through direct on-chain transactions, eliminating manual approvals, custodial queues, and payout delays.',
               },
               {
                 kind: 'open' as const,
-                title: 'Verifiable Continuity',
-                text: 'Permanent network records and lineage remain immutable on-chain, ensuring participation endures under open rules without gatekeepers.',
+                title: 'Transparent Verification',
+                text: 'All network placements, tiers, and transaction histories remain publicly auditable on-chain, governed by consistent protocol rules without gatekeepers.',
               },
               {
                 kind: 'future' as const,
-                title: 'Foundation Stewardship',
-                text: 'AIQX Foundation maintains open network standards and infrastructure designed for long-term resilience across a decentralized global ecosystem.',
+                title: 'Sustainable Standards',
+                text: 'AIQX Foundation stewards open infrastructure and technical standards built for long-term reliability across a global decentralized community.',
               },
             ].map((item) => (
               <div key={item.title} className="space-y-4">
@@ -1944,7 +1947,7 @@ export const LandingHero: FC<LandingHeroProps> = memo(({
         <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 aiqx-cv-band">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs">
             <div className="flex items-center gap-3 min-w-0">
-              <span className="text-[#7D8590] shrink-0">Contract Address</span>
+              <span className="text-[#7D8590] shrink-0">Official Contract</span>
               <span className="font-mono text-[#E6EDF3] truncate">
                 <span className="hidden sm:inline">{config.tokenMint}</span>
                 <span className="sm:hidden">{formatAddress(config.tokenMint, 6)}</span>

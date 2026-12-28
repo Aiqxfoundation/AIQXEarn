@@ -14,6 +14,7 @@ import {
   calculateSwapQuote,
   OFFICIAL_AIQX_MINT,
 } from '../lib/marketData';
+import { useToast } from './AppToastProvider';
 
 interface RealSwapTerminalProps {
   poolMetrics: PoolMetrics;
@@ -30,6 +31,7 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
 }) => {
   const { connected } = useWallet();
   const { setVisible } = useWalletModal();
+  const { showError, showWarning } = useToast();
 
   const [mode, setMode] = useState<'buy' | 'sell'>('buy');
   const [inputAmount, setInputAmount] = useState<string>('0.5');
@@ -126,21 +128,29 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
 
     if (!hasRealRate) {
       setSwapError('Waiting for live Raydium pool rate.');
+      showWarning('Waiting for live pool rate. Please try again in a moment.', {
+        title: 'Rate Unavailable',
+      });
       return;
     }
 
     if (parsedInput <= 0) {
       setSwapError('Enter an amount to swap.');
+      showWarning('Enter a valid amount greater than zero.', { title: 'Invalid Amount' });
       return;
     }
 
     if (mode === 'buy' && parsedInput > solBalance) {
-      setSwapError(`Insufficient SOL balance (${solBalance.toFixed(4)} SOL available).`);
+      const msg = `Insufficient SOL balance (${solBalance.toFixed(4)} SOL available).`;
+      setSwapError(msg);
+      showError(msg, { title: 'Insufficient Balance' });
       return;
     }
 
     if (mode === 'sell' && parsedInput > aiqxBalance) {
-      setSwapError(`Insufficient AIQX balance (${aiqxBalance.toFixed(2)} AIQX available).`);
+      const msg = `Insufficient AIQX balance (${aiqxBalance.toFixed(2)} AIQX available).`;
+      setSwapError(msg);
+      showError(msg, { title: 'Insufficient Balance' });
       return;
     }
 
@@ -148,9 +158,18 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
     setTimeout(() => {
       setIsRouting(false);
       try {
-        window.open(raydiumUrl, '_blank', 'noopener,noreferrer');
+        const opened = window.open(raydiumUrl, '_blank', 'noopener,noreferrer');
+        if (!opened) {
+          showWarning('Popup was blocked by your browser. Allow popups to continue to the swap.', {
+            title: 'Redirect Blocked',
+          });
+        }
       } catch (e) {
         console.warn('Could not open swap link:', e);
+        showError(e, {
+          title: 'Redirect Failed',
+          fallback: 'Could not open the external swap page.',
+        });
       }
     }, 300);
   };
