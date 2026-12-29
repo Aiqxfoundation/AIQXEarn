@@ -802,7 +802,6 @@ function AppContent() {
               config={config}
               onNavigateToGrowth={() => setActiveTab('tiers')}
               onNavigateToJoin={() => setIsJoinModalOpen(true)}
-              onBack={() => setActiveTab('dashboard')}
             />
           </div>
         )}
@@ -820,7 +819,6 @@ function AppContent() {
               poolMetrics={poolMetrics}
               tokenPriceUsd={poolMetrics.baseTokenPriceUsd}
               onNavigateToTrade={() => setActiveTab('terminal')}
-              onBack={() => setActiveTab('dashboard')}
             />
           </div>
         )}

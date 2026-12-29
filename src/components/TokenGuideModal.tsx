@@ -1,6 +1,5 @@
 import React, { FC, useState, useEffect, useCallback, useRef } from 'react';
 import {
-  ArrowLeft,
   ArrowRight,
   Copy,
   Check,
@@ -53,7 +52,6 @@ interface TokenGuideModalProps {
   poolMetrics?: PoolMetrics;
   tokenPriceUsd?: number;
   onNavigateToTrade?: () => void;
-  onBack?: () => void;
 }
 
 const TOKEN_DETAILS_CACHE_KEY = 'token:details';
@@ -89,7 +87,6 @@ export const TokenGuideModal: FC<TokenGuideModalProps> = ({
   poolMetrics,
   tokenPriceUsd = 0,
   onNavigateToTrade,
-  onBack,
 }) => {
   const { showError, showWarning } = useToast();
   const [details, setDetails] = useState<TokenDetailsResponse | null>(
@@ -101,7 +98,6 @@ export const TokenGuideModal: FC<TokenGuideModalProps> = ({
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<'mint' | 'mintAuth' | 'freezeAuth' | null>(null);
-  const [logoFailed, setLogoFailed] = useState<boolean>(false);
   const copyTimerRef = useRef<number | null>(null);
   const reqSeqRef = useRef<number>(0);
 
@@ -138,7 +134,6 @@ export const TokenGuideModal: FC<TokenGuideModalProps> = ({
       if (res.ok && data?.success) {
         setFastCache(TOKEN_DETAILS_CACHE_KEY, data, { persist: true });
         setDetails(data);
-        setLogoFailed(false);
       } else if (!cached) {
         const msg = data?.error || 'Unable to load on-chain token details.';
         setError(msg);
@@ -318,20 +313,7 @@ export const TokenGuideModal: FC<TokenGuideModalProps> = ({
 
           <div className="relative z-10 w-full h-full px-5 sm:px-8 py-5 flex flex-col justify-between gap-6">
             {/* Top Controls Row */}
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 text-xs text-[#9AA4B2] whitespace-nowrap">
-                {onBack && (
-                  <button
-                    type="button"
-                    onClick={onBack}
-                    aria-label="Back to Home"
-                    className="w-9 h-9 rounded-xl bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.08] text-[#C9D1D9] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60"
-                  >
-                    <ArrowLeft className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-
+            <div className="flex items-center justify-end gap-3">
               <button
                 type="button"
                 onClick={() => fetchTokenDetails(true)}
@@ -346,19 +328,11 @@ export const TokenGuideModal: FC<TokenGuideModalProps> = ({
             {/* Primary Identity & Live Reference Price */}
             <div className="flex flex-wrap items-end justify-between gap-4">
               <div className="flex items-center gap-4 min-w-0">
-                {!logoFailed ? (
-                  <img
-                    src={details?.logoUrl || '/aiqx-logo.png'}
-                    alt={`${tokenName} emblem`}
-                    referrerPolicy="no-referrer"
-                    onError={() => setLogoFailed(true)}
-                    className="w-12 h-12 sm:w-14 sm:h-14 object-contain shrink-0"
-                  />
-                ) : (
-                  <span className="w-12 h-12 sm:w-14 sm:h-14 flex items-center justify-center font-bold text-lg text-[#F5A623] shrink-0">
-                    {tokenSymbol.slice(0, 1)}
-                  </span>
-                )}
+                <img
+                  src="/aiqx-logo.png"
+                  alt="AIQX"
+                  className="w-12 h-12 sm:w-14 sm:h-14 rounded-full object-cover shrink-0"
+                />
 
                 <div className="min-w-0">
                   <div className="flex items-baseline gap-2.5 flex-wrap">
