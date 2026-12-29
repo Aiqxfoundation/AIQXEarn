@@ -154,6 +154,13 @@ export const DocsSection: FC<DocsSectionProps> = ({
   onBack,
 }) => {
   const [activeId, setActiveId] = useState<DocId>('introduction');
+  const [downloadedBook, setDownloadedBook] = useState(false);
+
+  const handleDownloadBook = () => {
+    downloadGuideBookPdf();
+    setDownloadedBook(true);
+    window.setTimeout(() => setDownloadedBook(false), 2000);
+  };
 
   const activeIndex = DOC_NAV.findIndex((d) => d.id === activeId);
   const currentDoc = DOC_NAV[activeIndex] || DOC_NAV[0];
@@ -169,19 +176,39 @@ export const DocsSection: FC<DocsSectionProps> = ({
 
   return (
     <div className="py-4 lg:py-6 space-y-5">
-      {onBack && (
-        <div>
+      <div className="flex items-center justify-between gap-3">
+        {onBack ? (
           <button
             type="button"
             onClick={onBack}
             aria-label="Back to Home"
-            className="px-3 py-2 rounded-xl bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.08] text-[#C9D1D9] hover:text-white inline-flex items-center gap-2 text-xs font-semibold transition-colors cursor-pointer"
+            className="px-3 py-2 rounded-xl bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.08] text-[#C9D1D9] hover:text-white inline-flex items-center gap-2 text-xs font-semibold transition-colors cursor-pointer active:scale-[0.98]"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>Back</span>
           </button>
-        </div>
-      )}
+        ) : (
+          <div />
+        )}
+
+        <button
+          type="button"
+          onClick={handleDownloadBook}
+          className="lg:hidden h-9 px-3.5 rounded-xl bg-[#F5A623] hover:bg-[#E59917] text-[#0B0E11] text-xs font-bold shadow-[0_6px_18px_rgba(245,166,35,0.22)] inline-flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap active:scale-[0.98]"
+        >
+          {downloadedBook ? (
+            <>
+              <Check className="w-3.5 h-3.5 shrink-0" strokeWidth={2.5} />
+              <span>Downloaded</span>
+            </>
+          ) : (
+            <>
+              <Download className="w-3.5 h-3.5 shrink-0" strokeWidth={2.3} />
+              <span>Download Book</span>
+            </>
+          )}
+        </button>
+      </div>
       {/* Classic 3-Column Crypto Docs Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[220px_minmax(0,1fr)_190px] gap-10 xl:gap-12 items-start">
         {/* Column 1: Sticky Left Sidebar */}
@@ -216,20 +243,36 @@ export const DocsSection: FC<DocsSectionProps> = ({
             );
           })}
 
-          <div className="pt-5 border-t border-[#1E2533] space-y-2 px-2.5">
-            <button
-              type="button"
-              onClick={downloadGuideBookPdf}
-              className="w-full py-2 px-3 rounded-lg bg-[#F5A623] hover:bg-[#e59917] text-[#0B0E11] text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Download PDF Book</span>
-            </button>
+          <div className="pt-5 border-t border-white/[0.06] space-y-2.5">
+            <div className="rounded-2xl bg-[#11161E] border border-white/[0.07] p-3.5 space-y-3">
+              <div className="space-y-0.5">
+                <div className="text-xs font-semibold text-white">Protocol Handbook</div>
+                <div className="text-[11px] font-mono text-[#7D8590]">PDF · 11 pages</div>
+              </div>
+              <button
+                type="button"
+                onClick={handleDownloadBook}
+                className="w-full h-9 px-3 rounded-xl bg-[#F5A623] hover:bg-[#E59917] text-[#0B0E11] text-xs font-bold shadow-[0_6px_18px_rgba(245,166,35,0.2)] inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-[0.98]"
+              >
+                {downloadedBook ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 shrink-0" strokeWidth={2.5} />
+                    <span>Downloaded</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5 shrink-0" strokeWidth={2.3} />
+                    <span>Download Book</span>
+                  </>
+                )}
+              </button>
+            </div>
+
             {onNavigateToJoin && (
               <button
                 type="button"
                 onClick={onNavigateToJoin}
-                className="w-full py-2 px-3 rounded-lg bg-[#11161E] hover:bg-[#171D27] border border-[#1E2533] text-white text-xs font-medium text-center transition-colors cursor-pointer"
+                className="w-full h-9 px-3 rounded-xl bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.08] text-white text-xs font-semibold text-center transition-colors cursor-pointer"
               >
                 Join Network
               </button>
@@ -238,7 +281,7 @@ export const DocsSection: FC<DocsSectionProps> = ({
               <button
                 type="button"
                 onClick={onNavigateToGrowth}
-                className="w-full py-2 px-3 rounded-lg bg-[#11161E] hover:bg-[#171D27] border border-[#1E2533] text-white text-xs font-medium text-center transition-colors cursor-pointer"
+                className="w-full h-9 px-3 rounded-xl bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.08] text-[#C9D1D9] hover:text-white text-xs font-semibold text-center transition-colors cursor-pointer"
               >
                 Open Growth
               </button>
@@ -252,23 +295,13 @@ export const DocsSection: FC<DocsSectionProps> = ({
           {/* ── 1. INTRODUCTION ── */}
           {activeId === 'introduction' && (
             <div className="space-y-9">
-              <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-7 border-b border-[#1E2533]">
-                <div className="space-y-3">
-                  <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
-                    AIQX Network Documentation
-                  </h1>
-                  <p className="text-[15px] text-[#8B949E] leading-relaxed max-w-2xl">
-                    Decentralized peer-to-peer value distribution with zero intermediaries or third-party control.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={downloadGuideBookPdf}
-                  className="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#F5A623] hover:bg-[#e59917] text-[#0B0E11] text-xs font-bold transition-colors cursor-pointer"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Download PDF Book</span>
-                </button>
+              <header className="space-y-3 pb-7 border-b border-white/[0.06]">
+                <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
+                  AIQX Network Documentation
+                </h1>
+                <p className="text-[15px] text-[#8B949E] leading-relaxed max-w-2xl">
+                  Decentralized peer-to-peer value distribution with zero intermediaries or third-party control.
+                </p>
               </header>
 
               <section className="space-y-3">

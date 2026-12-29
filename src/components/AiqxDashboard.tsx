@@ -169,11 +169,11 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
   const inviteHost =
     typeof window !== 'undefined' && window.location.host
       ? window.location.host
-      : 'aiqx.network';
+      : 'aiqxnetwork.xyz';
   const inviteUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}/?ref=${memberId}`
-      : `https://aiqx.network/?ref=${memberId}`;
+      : `https://aiqxnetwork.xyz/?ref=${memberId}`;
   const inviteLinkLabel = `${inviteHost}/?ref=${memberId}`;
 
   const activeLevels = useMemo(() => {
