@@ -42,7 +42,7 @@ export const DexTerminalPage: FC<DexTerminalPageProps> = ({
       {poolError && !poolMetrics.loaded && (
         <div
           role="alert"
-          className="absolute top-0 right-0 z-20 rounded-xl bg-[#1F1417]/95 backdrop-blur-sm border border-rose-500/35 px-3.5 py-2 flex items-center gap-3 text-xs text-rose-300 shadow-lg"
+          className="sm:absolute sm:top-0 sm:right-0 z-20 rounded-xl bg-[#1F1417]/95 backdrop-blur-sm border border-rose-500/35 px-3.5 py-2 flex items-center justify-between sm:justify-start gap-3 text-xs text-rose-300 shadow-lg"
         >
           <div className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-400" />
@@ -65,7 +65,7 @@ export const DexTerminalPage: FC<DexTerminalPageProps> = ({
         <img
           src="/aiqx-logo.png"
           alt="AIQX"
-          className="w-8 h-8 rounded-full object-cover ring-1 ring-[#1E2533] shrink-0"
+          className="w-8 h-8 object-contain shrink-0"
         />
         <div className="flex items-baseline gap-3 min-w-0">
           <h1 className="text-lg font-bold tracking-tight text-white leading-none">

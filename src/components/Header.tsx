@@ -99,7 +99,7 @@ const formatRelativeTime = (iso?: string): string => {
   return new Date(ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 };
 
-export type NavigationTab = 'landing' | 'dashboard' | 'tiers' | 'team-picture' | 'terminal' | 'docs' | 'token-info';
+export type NavigationTab = 'landing' | 'dashboard' | 'tiers' | 'team-picture' | 'terminal' | 'docs' | 'token-info' | 'terms';
 
 interface HeaderProps {
   config: AppConfig;
@@ -364,9 +364,17 @@ export const Header: FC<HeaderProps> = ({
               <button
                 type="button"
                 onClick={onOpenTerms}
-                className="relative px-3.5 py-2 text-[13px] font-medium text-[#8B949E] hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className={`relative px-3.5 py-2 text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === 'terms' ? 'text-white' : 'text-[#8B949E] hover:text-white'
+                }`}
               >
                 Terms
+                {activeTab === 'terms' && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-3.5 right-3.5 bottom-0 h-0.5 bg-[#F5A623] rounded-full"
+                  />
+                )}
               </button>
             )}
           </nav>
@@ -714,7 +722,11 @@ export const Header: FC<HeaderProps> = ({
                           setIsMenuOpen(false);
                           onOpenTerms();
                         }}
-                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-[#C9D1D9] hover:text-white hover:bg-[#171D27]/60 transition-colors cursor-pointer text-left"
+                        className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer text-left ${
+                          activeTab === 'terms'
+                            ? 'bg-[#171D27] text-white'
+                            : 'text-[#C9D1D9] hover:text-white hover:bg-[#171D27]/60'
+                        }`}
                       >
                         <FileText className="w-3.5 h-3.5 shrink-0" />
                         <span>Terms</span>

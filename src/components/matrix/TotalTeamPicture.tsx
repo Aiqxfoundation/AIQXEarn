@@ -171,9 +171,9 @@ const ExplorerColumn: FC<ExplorerColumnProps> = ({
   const effectiveTotal = parentSelected ? Math.max(totalCount, state.total) : 0;
 
   return (
-    <div className="flex flex-col h-[320px] md:h-full min-h-0 border-b md:border-b-0 md:border-r last:border-b-0 last:md:border-r-0 border-[#1E2533] bg-[#0B0E11]/40">
+    <div className="flex flex-col h-[320px] md:h-full min-h-0 rounded-2xl bg-[#0D1117] border border-white/[0.06] overflow-hidden">
       {/* Column Header */}
-      <div className="shrink-0 h-11 px-4 border-b border-[#1E2533] bg-[#0D1117]/80 flex items-center justify-between gap-2">
+      <div className="shrink-0 h-11 px-4 border-b border-white/[0.06] bg-[#121821] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <span className={`text-xs font-semibold ${accentClass}`}>{title}</span>
           <span className="text-[11px] font-mono text-[#6E7681]">{share}</span>
@@ -227,8 +227,8 @@ const ExplorerColumn: FC<ExplorerColumnProps> = ({
                   onClick={() => onSelect(node)}
                   className={`w-full px-4 py-3 text-left transition-colors cursor-pointer flex items-center justify-between gap-3 ${
                     isSelected
-                      ? 'bg-[#F5A623]/10 border-l-2 border-l-[#F5A623]'
-                      : 'hover:bg-[#131822] border-l-2 border-l-transparent'
+                      ? 'bg-[#F5A623]/[0.12] ring-1 ring-inset ring-[#F5A623]/30'
+                      : 'hover:bg-[#151C28]'
                   }`}
                 >
                   <div className="min-w-0 flex-1 space-y-1">
@@ -706,57 +706,56 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
   );
 
   return (
-    <div className="py-2 sm:py-3 w-full">
-      <section className="w-full rounded-2xl bg-[#0F131A] border border-[#1E2533] overflow-hidden">
-        {/* Band 1: Unified Header */}
-        <header className="px-5 sm:px-8 py-4 min-h-[76px] sm:h-[76px] border-b border-[#1E2533] flex items-center justify-between gap-4">
+    <div className="py-2 sm:py-3 w-full space-y-5 sm:space-y-6">
+      {/* 1. STANDALONE RESPONSIVE HEADER */}
+      <header className="w-full rounded-2xl bg-[#11161E] border border-white/[0.06] shadow-[0_8px_28px_rgba(0,0,0,0.24)] px-4 sm:px-7 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4">
+        <div className="flex items-center justify-between gap-3 min-w-0 flex-1">
           <div className="flex items-center gap-3 min-w-0 flex-1">
             {onBack && (
               <button
                 type="button"
                 onClick={onBack}
                 aria-label="Back to Home"
-                className="w-8 h-8 rounded-lg bg-[#0B0E11] hover:bg-[#171D27] border border-[#1E2533] text-[#8B949E] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                className="w-9 h-9 rounded-xl bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.08] text-[#C9D1D9] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
             )}
-            <div className="space-y-1 min-w-0 flex-1">
-              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white leading-none">
-                Community
-              </h1>
-              <div className="text-xs text-[#7D8590] font-mono tabular-nums whitespace-nowrap truncate">
-                {rootUser ? `ID ${rootUser.id}` : '—'}
-                <span aria-hidden="true" className="mx-2 text-[#364152]">/</span>
-                <span>
-                  {metrics.totalTeamCount.toLocaleString()} member
-                  {metrics.totalTeamCount === 1 ? '' : 's'}
-                </span>
-                {(metrics.deeperCount ?? 0) > 0 && (
-                  <>
-                    <span aria-hidden="true" className="mx-2 text-[#364152]">/</span>
-                    <span className="text-[#E6C07B]">
-                      +{(metrics.deeperCount ?? 0).toLocaleString()} beyond L3
-                    </span>
-                  </>
-                )}
-                {viewedTarget && currentUser?.id && rootUser?.id !== currentUser.id && (
-                  <>
-                    <span aria-hidden="true" className="mx-2 text-[#364152]">/</span>
-                    <button
-                      type="button"
-                      onClick={handleResetToDefault}
-                      className="text-[#F5A623] hover:text-amber-300 transition-colors cursor-pointer"
-                    >
-                      Back to ID {currentUser.id}
-                    </button>
-                  </>
-                )}
+              <div className="space-y-1 min-w-0 flex-1">
+                <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white leading-none truncate">
+                  Community
+                </h1>
+                <div className="text-xs text-[#7D8590] font-mono tabular-nums whitespace-nowrap truncate">
+                  {rootUser ? `ID ${rootUser.id}` : '—'}
+                  <span aria-hidden="true" className="mx-2 text-[#364152]">/</span>
+                  <span>
+                    {metrics.totalTeamCount.toLocaleString()} member
+                    {metrics.totalTeamCount === 1 ? '' : 's'}
+                  </span>
+                  {(metrics.deeperCount ?? 0) > 0 && (
+                    <>
+                      <span aria-hidden="true" className="mx-2 text-[#364152]">/</span>
+                      <span className="text-[#E6C07B]">
+                        +{(metrics.deeperCount ?? 0).toLocaleString()} beyond L3
+                      </span>
+                    </>
+                  )}
+                  {viewedTarget && currentUser?.id && rootUser?.id !== currentUser.id && (
+                    <>
+                      <span aria-hidden="true" className="mx-2 text-[#364152]">/</span>
+                      <button
+                        type="button"
+                        onClick={handleResetToDefault}
+                        className="text-[#F5A623] hover:text-amber-300 transition-colors cursor-pointer"
+                      >
+                        Back to ID {currentUser.id}
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
-          </div>
 
-          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -768,19 +767,37 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                 }
               }}
               aria-label="Refresh community"
-              className="w-8 h-8 rounded-lg bg-[#0B0E11] hover:bg-[#171D27] border border-[#1E2533] text-[#7D8590] hover:text-[#F5A623] inline-flex items-center justify-center transition-colors cursor-pointer"
+              className="sm:hidden w-9 h-9 rounded-xl bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.08] text-[#C9D1D9] hover:text-[#F5A623] inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${summaryLoading ? 'animate-spin text-[#F5A623]' : ''}`} />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={() => {
+                if (viewMode === 'tree') {
+                  loadRootSummary(activeRootTarget, true);
+                } else {
+                  loadRootSummary(activeRootTarget, true);
+                  fetchMembersPage();
+                }
+              }}
+              aria-label="Refresh community"
+              className="hidden sm:inline-flex w-9 h-9 rounded-xl bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.08] text-[#C9D1D9] hover:text-[#F5A623] items-center justify-center transition-colors cursor-pointer shrink-0"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${summaryLoading ? 'animate-spin text-[#F5A623]' : ''}`} />
             </button>
 
-            <div className="inline-flex items-center gap-0.5 p-1 rounded-lg bg-[#0B0E11] border border-[#1E2533]">
+            <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 rounded-xl bg-[#0B0E11] border border-white/[0.08] w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => setViewMode('tree')}
-                className={`w-[80px] text-center py-1.5 rounded-md text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60 ${
+                className={`sm:w-[88px] text-center py-1.5 rounded-lg text-xs font-semibold transition-colors duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60 ${
                   viewMode === 'tree'
-                    ? 'bg-[#171D28] text-white'
-                    : 'text-[#7D8590] hover:text-white'
+                    ? 'bg-[#F5A623] text-[#0B0E11]'
+                    : 'text-[#8B949E] hover:text-white'
                 }`}
               >
                 Explorer
@@ -788,83 +805,84 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
               <button
                 type="button"
                 onClick={() => setViewMode('members')}
-                className={`w-[80px] text-center py-1.5 rounded-md text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60 ${
+                className={`sm:w-[88px] text-center py-1.5 rounded-lg text-xs font-semibold transition-colors duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60 ${
                   viewMode === 'members'
-                    ? 'bg-[#171D28] text-white'
-                    : 'text-[#7D8590] hover:text-white'
+                    ? 'bg-[#F5A623] text-[#0B0E11]'
+                    : 'text-[#8B949E] hover:text-white'
                 }`}
               >
                 Members
               </button>
             </div>
           </div>
-        </header>
+      </header>
 
-        <div className="relative">
-          {summaryError && (
-            <div
-              role="alert"
-              className="absolute top-0 inset-x-0 z-20 px-5 sm:px-8 py-2.5 bg-[#1F1417]/95 backdrop-blur-sm border-b border-[#3D2229] flex items-center justify-between gap-3 text-xs text-rose-300"
+      {summaryError && (
+        <div
+          role="alert"
+          className="rounded-2xl px-5 py-3 bg-[#1F1417] border border-[#3D2229] flex items-center justify-between gap-3 text-xs text-rose-300"
+        >
+          <span className="truncate">{summaryError}</span>
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => loadRootSummary(activeRootTarget, true)}
+              className="px-3 py-1 rounded-lg bg-[#2B1B1F] hover:bg-[#3A2429] text-white font-semibold hover:text-[#F5A623] transition-colors cursor-pointer"
             >
-              <span className="truncate">{summaryError}</span>
-              <div className="flex items-center gap-3 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => loadRootSummary(activeRootTarget, true)}
-                  className="text-white font-semibold hover:text-[#F5A623] transition-colors cursor-pointer"
-                >
-                  Retry
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSummaryError(null)}
-                  aria-label="Dismiss error"
-                  className="text-rose-300/70 hover:text-white transition-colors cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Band 2: Clean 4-Column Typographic KPI Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 divide-x divide-y lg:divide-y-0 divide-[#1E2533] border-b border-[#1E2533] bg-[#0D1117]/60">
-            <div className="px-5 sm:px-8 py-4 sm:py-5">
-              <div className="text-[11px] font-medium text-[#7D8590]">Total</div>
-              <div className="mt-1.5 text-2xl font-mono tabular-nums font-semibold text-white leading-none">
-                {isInitialLoad ? '—' : metrics.totalTeamCount.toLocaleString()}
-              </div>
-            </div>
-
-            <div className="px-5 sm:px-8 py-4 sm:py-5">
-              <div className="text-[11px] font-medium text-[#7D8590]">Direct / 50%</div>
-              <div className="mt-1.5 text-2xl font-mono tabular-nums font-semibold text-[#F5A623] leading-none">
-                {isInitialLoad ? '—' : metrics.directCount.toLocaleString()}
-              </div>
-            </div>
-
-            <div className="px-5 sm:px-8 py-4 sm:py-5">
-              <div className="text-[11px] font-medium text-[#7D8590]">2nd Line / 30%</div>
-              <div className="mt-1.5 text-2xl font-mono tabular-nums font-semibold text-[#E6C07B] leading-none">
-                {isInitialLoad ? '—' : metrics.secondGenCount.toLocaleString()}
-              </div>
-            </div>
-
-            <div className="px-5 sm:px-8 py-4 sm:py-5">
-              <div className="text-[11px] font-medium text-[#7D8590]">3rd Line / 5%</div>
-              <div className="mt-1.5 text-2xl font-mono tabular-nums font-semibold text-[#C9D1D9] leading-none">
-                {isInitialLoad ? '—' : metrics.thirdGenCount.toLocaleString()}
-              </div>
-            </div>
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => setSummaryError(null)}
+              aria-label="Dismiss error"
+              className="text-rose-300/70 hover:text-white transition-colors cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
+        </div>
+      )}
 
+      {/* 2. STANDALONE 4-COLUMN KPI CARDS */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="rounded-2xl bg-[#11161E] border border-white/[0.06] p-5">
+          <div className="text-xs font-medium text-[#8B949E]">Total</div>
+          <div className="mt-2 text-2xl font-mono tabular-nums font-bold text-white leading-none">
+            {isInitialLoad ? '—' : metrics.totalTeamCount.toLocaleString()}
+          </div>
+        </div>
+
+        <div className="rounded-2xl bg-[#11161E] border border-white/[0.06] p-5">
+          <div className="text-xs font-medium text-[#8B949E]">Direct / 50%</div>
+          <div className="mt-2 text-2xl font-mono tabular-nums font-bold text-[#F5A623] leading-none">
+            {isInitialLoad ? '—' : metrics.directCount.toLocaleString()}
+          </div>
+        </div>
+
+        <div className="rounded-2xl bg-[#11161E] border border-white/[0.06] p-5">
+          <div className="text-xs font-medium text-[#8B949E]">2nd Line / 30%</div>
+          <div className="mt-2 text-2xl font-mono tabular-nums font-bold text-[#E6C07B] leading-none">
+            {isInitialLoad ? '—' : metrics.secondGenCount.toLocaleString()}
+          </div>
+        </div>
+
+        <div className="rounded-2xl bg-[#11161E] border border-white/[0.06] p-5">
+          <div className="text-xs font-medium text-[#8B949E]">3rd Line / 5%</div>
+          <div className="mt-2 text-2xl font-mono tabular-nums font-bold text-[#C9D1D9] leading-none">
+            {isInitialLoad ? '—' : metrics.thirdGenCount.toLocaleString()}
+          </div>
+        </div>
+      </div>
+
+      {/* 3. STANDALONE WORKSPACE PANEL */}
+      <section className="w-full rounded-3xl bg-[#11161E] border border-white/[0.06] shadow-[0_10px_32px_rgba(0,0,0,0.26)] overflow-hidden">
           {/* ══════════════════════════════════════════════════════════════════
               VIEW 1: PROGRESSIVE 3-COLUMN BRANCH EXPLORER (ZERO HANG AT ANY SCALE)
              ══════════════════════════════════════════════════════════════════ */}
           {viewMode === 'tree' && (
             <div className="w-full">
               {/* Path Breadcrumb & Jump-to-ID Toolbar */}
-              <div className="h-[56px] px-5 sm:px-8 border-b border-[#1E2533] flex items-center justify-between gap-3 bg-[#0F131A]">
+              <div className="min-h-[56px] px-5 sm:px-7 py-3 border-b border-white/[0.06] flex items-center justify-between gap-3">
                 <nav
                   aria-label="Selected branch path"
                   className="flex items-center gap-1.5 text-xs font-mono min-w-0 overflow-x-auto whitespace-nowrap"
@@ -944,8 +962,8 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                 </form>
               </div>
 
-              {/* 3 Synchronized Columns */}
-              <div className="grid grid-cols-1 md:grid-cols-3 md:h-[460px] lg:h-[500px] bg-[#0B0E11]">
+              {/* 3 Breathing Synchronized Columns */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 sm:p-5 md:h-[480px] lg:h-[520px] bg-[#0B0E11]/40">
                 <ExplorerColumn
                   title="Direct"
                   share="L1 · 50%"
@@ -1096,8 +1114,8 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
           {viewMode === 'members' && (
             <div className="w-full">
               {/* Filter & Search Bar */}
-              <div className="h-[56px] px-5 sm:px-8 border-b border-[#1E2533] flex items-center justify-between gap-3 bg-[#0F131A]">
-                <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0B0E11] border border-[#1E2533] shrink-0 overflow-x-auto">
+              <div className="min-h-[56px] px-5 sm:px-7 py-3 border-b border-white/[0.06] flex items-center justify-between gap-3">
+                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#0B0E11] border border-white/[0.08] shrink-0 overflow-x-auto">
                   {(
                     [
                       { id: 'all', label: 'All', count: metrics.totalTeamCount },
@@ -1140,7 +1158,7 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                 </div>
               </div>
 
-              <div className="w-full h-[460px] sm:h-[500px] overflow-auto bg-[#0F131A]">
+              <div className="w-full h-[460px] sm:h-[500px] overflow-auto">
                 {membersState.loading ? (
                   <div className="h-full divide-y divide-[#1E2533]">
                     {[0, 1, 2, 3, 4, 5].map((i) => (
@@ -1264,14 +1282,14 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                             {formatJoinDate(row.joinTime)}
                           </td>
                           <td className="py-3 px-5 sm:px-8 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-3">
+                            <div className="inline-flex items-center gap-2">
                               <button
                                 type="button"
                                 onClick={() => {
                                   handleViewCommunity(row.id);
                                   setViewMode('tree');
                                 }}
-                                className="text-xs font-medium text-[#C9D1D9] hover:text-white transition-colors cursor-pointer"
+                                className="px-2.5 py-1.5 rounded-lg bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.08] text-xs font-semibold text-[#E6EDF3] hover:text-white transition-colors cursor-pointer"
                               >
                                 Team
                               </button>
@@ -1279,7 +1297,7 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => onPreviewMemberId(row.id)}
-                                  className="inline-flex items-center gap-1 text-xs font-medium text-[#F5A623] hover:text-amber-300 transition-colors cursor-pointer"
+                                  className="px-2.5 py-1.5 rounded-lg bg-[#F5A623]/15 hover:bg-[#F5A623]/25 border border-[#F5A623]/35 inline-flex items-center gap-1 text-xs font-semibold text-[#F5A623] hover:text-amber-300 transition-colors cursor-pointer"
                                 >
                                   <span>Inspect</span>
                                   <ArrowUpRight className="w-3.5 h-3.5" />
@@ -1330,7 +1348,6 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
               </div>
             </div>
           )}
-        </div>
       </section>
     </div>
   );

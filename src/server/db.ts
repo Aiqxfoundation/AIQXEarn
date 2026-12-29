@@ -298,6 +298,13 @@ class LocalFileDatabase implements AppDatabase {
 
     const wasAlreadyActive = Boolean(user.activeLevels && user.activeLevels.includes(level));
     const levels = new Set(user.activeLevels || [1]);
+    if (!wasAlreadyActive && level > 1) {
+      for (let prev = 1; prev < level; prev++) {
+        if (!levels.has(prev)) {
+          throw new Error(`Tier ${prev} must be unlocked before activating Tier ${level}`);
+        }
+      }
+    }
     levels.add(level);
     user.activeLevels = Array.from(levels).sort((a, b) => a - b);
 

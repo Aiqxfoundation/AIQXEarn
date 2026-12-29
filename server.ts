@@ -25,6 +25,7 @@ import {
   EarningsRecord,
   ContributionRecord,
 } from './src/lib/referral-engine';
+import { getGrowthTier, getMissingPrerequisiteTier } from './src/lib/tiers';
 import { SolanaVerifier } from './src/server/solana-verifier';
 import {
   getPrimaryRpcUrl,
@@ -1387,9 +1388,28 @@ app.get('/api/matrix/crossover-check', async (req: Request, res: Response) => {
     const targetLevel = Number(req.query.level) || 2;
 
     if (!wallet) return res.status(400).json({ success: false, error: 'wallet required' });
+    if (!Number.isInteger(targetLevel) || targetLevel < 2 || targetLevel > 5) {
+      return res.status(400).json({ success: false, error: 'Tier must be between 2 and 5' });
+    }
 
     const user = await db.getUser(wallet);
     if (!user) return res.status(404).json({ success: false, error: 'User not found' });
+
+    if (user.activeLevels && user.activeLevels.includes(targetLevel)) {
+      return res.status(409).json({
+        success: false,
+        error: `${getGrowthTier(targetLevel).name} is already active for this wallet.`,
+      });
+    }
+
+    const missingPrereq = getMissingPrerequisiteTier(user.activeLevels, targetLevel);
+    if (missingPrereq) {
+      return res.status(400).json({
+        success: false,
+        error: `Unlock ${missingPrereq.name} first before unlocking ${getGrowthTier(targetLevel).name}.`,
+        requiredLevel: missingPrereq.level,
+      });
+    }
 
     const u1 = user.upline1 ? await db.getUser(user.upline1) : null;
     const u2 = u1?.upline1 ? await db.getUser(u1.upline1) : null;
@@ -1446,7 +1466,19 @@ const handleVerifiedLevelActivation = async (req: Request, res: Response) => {
     }
 
     if (user.activeLevels && user.activeLevels.includes(targetLevel)) {
-      return res.status(409).json({ success: false, error: `Tier ${targetLevel} is already active for this wallet.` });
+      return res.status(409).json({
+        success: false,
+        error: `${getGrowthTier(targetLevel).name} is already active for this wallet.`,
+      });
+    }
+
+    const missingPrereq = getMissingPrerequisiteTier(user.activeLevels, targetLevel);
+    if (missingPrereq) {
+      return res.status(400).json({
+        success: false,
+        error: `Unlock ${missingPrereq.name} first before unlocking ${getGrowthTier(targetLevel).name}.`,
+        requiredLevel: missingPrereq.level,
+      });
     }
 
     const cfg = getMatrixLevelConfig(targetLevel);

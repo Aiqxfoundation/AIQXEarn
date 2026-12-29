@@ -238,13 +238,13 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setShowSettings((prev) => !prev)}
               title="Slippage settings"
               aria-label="Slippage settings"
-              className={`p-2 rounded-lg border transition-colors cursor-pointer ${
+              className={`p-2 rounded-lg border transition-colors cursor-pointer shrink-0 ${
                 showSettings
                   ? 'bg-[#1D2533] text-[#F5A623] border-[#F5A623]/40'
                   : 'bg-[#0B0E11] text-[#8B949E] border-[#1E2533] hover:text-white'
@@ -258,7 +258,7 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
                 onClick={onRefreshBalances}
                 title="Refresh balances"
                 aria-label="Refresh balances"
-                className="p-2 rounded-lg bg-[#0B0E11] text-[#8B949E] border border-[#1E2533] hover:text-[#F5A623] transition-colors cursor-pointer"
+                className="p-2 rounded-lg bg-[#0B0E11] text-[#8B949E] border border-[#1E2533] hover:text-[#F5A623] transition-colors cursor-pointer shrink-0"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
               </button>

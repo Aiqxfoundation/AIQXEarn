@@ -1,4 +1,4 @@
-import React, { FC, useState, useEffect } from 'react';
+import React, { FC, useState } from 'react';
 import {
   Copy,
   Check,
@@ -18,7 +18,6 @@ interface DocsSectionProps {
   onNavigateToGrowth?: () => void;
   onNavigateToJoin?: () => void;
   onBack?: () => void;
-  openTermsNonce?: number;
 }
 
 type DocId =
@@ -28,8 +27,7 @@ type DocId =
   | 'rewards'
   | 'renewals'
   | 'treasury'
-  | 'token'
-  | 'terms';
+  | 'token';
 
 interface DocItem {
   id: DocId;
@@ -80,19 +78,6 @@ const DOC_NAV: DocItem[] = [
     group: 'Protocol',
     title: 'Token & Pool',
     toc: ['SPL Specifications', 'Contract Addresses'],
-  },
-  {
-    id: 'terms',
-    group: 'Protocol',
-    title: 'Terms of Service',
-    toc: [
-      'Network Purpose',
-      'Asset Volatility & Valuation',
-      'No Pyramid or Get-Rich Scheme',
-      'No Guaranteed Returns',
-      'Limitation of Liability',
-      'Your Choice, Your Risk',
-    ],
   },
 ];
 
@@ -167,18 +152,8 @@ export const DocsSection: FC<DocsSectionProps> = ({
   onNavigateToGrowth,
   onNavigateToJoin,
   onBack,
-  openTermsNonce = 0,
 }) => {
-  const [activeId, setActiveId] = useState<DocId>(openTermsNonce > 0 ? 'terms' : 'introduction');
-
-  useEffect(() => {
-    if (openTermsNonce > 0) {
-      setActiveId('terms');
-      if (typeof window !== 'undefined') {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      }
-    }
-  }, [openTermsNonce]);
+  const [activeId, setActiveId] = useState<DocId>('introduction');
 
   const activeIndex = DOC_NAV.findIndex((d) => d.id === activeId);
   const currentDoc = DOC_NAV[activeIndex] || DOC_NAV[0];
@@ -200,9 +175,10 @@ export const DocsSection: FC<DocsSectionProps> = ({
             type="button"
             onClick={onBack}
             aria-label="Back to Home"
-            className="w-8 h-8 rounded-lg bg-[#11161E] hover:bg-[#171D27] border border-[#1E2533] text-[#8B949E] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer"
+            className="px-3 py-2 rounded-xl bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.08] text-[#C9D1D9] hover:text-white inline-flex items-center gap-2 text-xs font-semibold transition-colors cursor-pointer"
           >
-            <ArrowLeft className="w-4 h-4" />
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back</span>
           </button>
         </div>
       )}
@@ -306,18 +282,18 @@ export const DocsSection: FC<DocsSectionProps> = ({
 
               <section className="space-y-4">
                 <h2 className="text-lg font-semibold text-white tracking-tight">At a Glance</h2>
-                <div className="grid grid-cols-1 sm:grid-cols-3 rounded-xl bg-[#11161E] border border-[#1E2533] divide-y sm:divide-y-0 sm:divide-x divide-[#1E2533]">
-                  <div className="p-5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+                  <div className="rounded-2xl bg-[#11161E] border border-white/[0.06] p-5">
                     <div className="text-xs text-[#8B949E]">Settlement</div>
                     <div className="mt-1.5 text-lg font-bold text-white">Solana</div>
                     <div className="text-[11px] font-mono text-[#6E7681] mt-0.5">SPL · 6 decimals</div>
                   </div>
-                  <div className="p-5">
+                  <div className="rounded-2xl bg-[#11161E] border border-white/[0.06] p-5">
                     <div className="text-xs text-[#8B949E]">Entry Fee</div>
                     <div className="mt-1.5 text-lg font-mono font-bold tabular-nums text-[#F5A623]">100 AIQX</div>
                     <div className="text-[11px] text-[#6E7681] mt-0.5">Starter tier</div>
                   </div>
-                  <div className="p-5">
+                  <div className="rounded-2xl bg-[#11161E] border border-white/[0.06] p-5">
                     <div className="text-xs text-[#8B949E]">Growth Path</div>
                     <div className="mt-1.5 text-lg font-mono font-bold tabular-nums text-emerald-400">5 Tiers</div>
                     <div className="text-[11px] text-[#6E7681] mt-0.5">100 to 1,600 AIQX</div>
@@ -327,14 +303,14 @@ export const DocsSection: FC<DocsSectionProps> = ({
 
               <section className="space-y-3">
                 <h2 className="text-lg font-semibold text-white tracking-tight">Key Properties</h2>
-                <div className="rounded-xl border border-[#1E2533] divide-y divide-[#1E2533] text-sm">
+                <div className="rounded-2xl bg-[#11161E] border border-white/[0.06] divide-y divide-white/[0.05] text-sm">
                   {[
                     { k: 'Non-custodial', v: 'Payouts route directly to member wallets in real time.' },
                     { k: 'Immutable IDs', v: 'Sequential Member IDs and sponsor links never change.' },
                     { k: 'Zero Treasury on Join', v: 'Treasury receives 0 AIQX from new member onboarding splits.' },
                     { k: 'Auto Renewal', v: 'Completed tier cycles renew automatically to continue earning.' },
                   ].map((row) => (
-                    <div key={row.k} className="px-5 py-3.5 grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-1 sm:gap-4">
+                    <div key={row.k} className="px-5 py-4 grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-1 sm:gap-4">
                       <span className="font-medium text-white">{row.k}</span>
                       <span className="text-[#8B949E]">{row.v}</span>
                     </div>
@@ -734,114 +710,6 @@ export const DocsSection: FC<DocsSectionProps> = ({
                   address={VERIFIED_POOL_ADDRESS}
                   explorerUrl={getExplorerUrl(VERIFIED_POOL_ADDRESS, 'address', 'mainnet-beta')}
                 />
-              </section>
-            </div>
-          )}
-
-          {/* ── 8. TERMS OF SERVICE ── */}
-          {activeId === 'terms' && (
-            <div className="space-y-9">
-              <header className="space-y-3 pb-7 border-b border-[#1E2533]">
-                <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
-                  Terms of Service
-                </h1>
-                <p className="text-[15px] text-[#8B949E] leading-relaxed max-w-2xl">
-                  Risk disclosure, non-guaranteed value notice, and participation terms for the
-                  AIQX decentralized network.
-                </p>
-              </header>
-
-              <div className="rounded-xl bg-[#F5A623]/[0.06] border border-[#F5A623]/30 px-5 py-4 text-sm text-[#E6EDF3] leading-7">
-                By connecting a wallet, buying, selling, holding, trading, joining, building,
-                earning, or otherwise interacting with AIQX tokens or this platform, you confirm
-                that you have read, understood, and voluntarily accepted these terms and all risks
-                involved in digital assets.
-              </div>
-
-              <section className="space-y-3">
-                <h2 className="text-lg font-semibold text-white tracking-tight">1. Network Purpose</h2>
-                <p className="text-sm text-[#C9D1D9] leading-7">
-                  The sole purpose of this platform is to coordinate a decentralized community
-                  network so participants can build teams and grow together. AIQX is a completely
-                  decentralized, non-profit peer-to-peer system—not a company, investment fund,
-                  financial institution, or managed business model.
-                </p>
-              </section>
-
-              <section className="space-y-3">
-                <h2 className="text-lg font-semibold text-white tracking-tight">
-                  2. Asset Volatility &amp; Market Valuation
-                </h2>
-                <p className="text-sm text-[#C9D1D9] leading-7">
-                  AIQX is a highly volatile digital asset. Like all cryptocurrencies and altcoins,
-                  its market price can fluctuate sharply in either direction—including dropping to
-                  zero. All token value depends strictly on ecosystem growth, open-market demand,
-                  token valuation, community marketing, and overall price performance. No future
-                  value, price floor, or liquidity is guaranteed.
-                </p>
-              </section>
-
-              <section className="space-y-3">
-                <h2 className="text-lg font-semibold text-white tracking-tight">
-                  3. Not a Pyramid Scheme or Get-Rich-Quick Plan
-                </h2>
-                <p className="text-sm text-[#C9D1D9] leading-7">
-                  This platform is <strong className="text-white">not</strong> a pyramid scheme,
-                  Ponzi scheme, &ldquo;get rich quick&rdquo; program, overnight success plan, or
-                  promised-income business model. It offers no passive interest, fixed yield, or
-                  guaranteed financial return of any kind.
-                </p>
-              </section>
-
-              <section className="space-y-3">
-                <h2 className="text-lg font-semibold text-white tracking-tight">
-                  4. No Guaranteed Returns or Share Value
-                </h2>
-                <p className="text-sm text-[#C9D1D9] leading-7">
-                  Any AIQX tokens earned through network activity, purchased on the open market,
-                  held in your wallet, or representing any share of the AIQX token supply carry
-                  zero guarantee of future worth or purchasing power. Participation involves real
-                  financial risk, including the possible loss of all value committed.
-                </p>
-              </section>
-
-              <section className="space-y-3">
-                <h2 className="text-lg font-semibold text-white tracking-tight">
-                  5. Limitation of Liability
-                </h2>
-                <div className="rounded-xl border border-[#1E2533] divide-y divide-[#1E2533] text-sm">
-                  {[
-                    {
-                      k: 'Zero Liability',
-                      v: 'No owner, developer, contributor, leader, marketer, member, upline, or downline is responsible for any financial loss, price drop, or missed outcome.',
-                    },
-                    {
-                      k: 'No Custody',
-                      v: 'All interactions settle directly peer-to-peer between wallets. Nobody holds, insures, or guarantees your tokens.',
-                    },
-                    {
-                      k: 'No Advice',
-                      v: 'Nothing on this platform constitutes financial, investment, legal, or tax advice.',
-                    },
-                  ].map((row) => (
-                    <div key={row.k} className="px-5 py-3.5 grid grid-cols-1 sm:grid-cols-[160px_1fr] gap-1 sm:gap-4">
-                      <span className="font-medium text-white">{row.k}</span>
-                      <span className="text-[#8B949E] leading-relaxed">{row.v}</span>
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              <section className="space-y-3">
-                <h2 className="text-lg font-semibold text-white tracking-tight">
-                  6. Your Choice, Your Risk
-                </h2>
-                <p className="text-sm text-[#C9D1D9] leading-7">
-                  Whether you choose to buy, sell, hold, trade, join, build a team, earn, or take
-                  any other action with AIQX tokens is strictly your independent decision. The
-                  profit is yours, and the loss is yours. Nobody else carries any risk on your
-                  behalf—participate only with what you fully understand and can afford to lose.
-                </p>
               </section>
             </div>
           )}

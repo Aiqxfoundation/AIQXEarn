@@ -5,6 +5,7 @@ import {
   ExternalLink,
   Share2,
   ArrowRight,
+  ArrowUpRight,
   Lock,
   RefreshCw,
 } from 'lucide-react';
@@ -165,10 +166,15 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
   }, []);
 
   const memberId = user.id || 1;
+  const inviteHost =
+    typeof window !== 'undefined' && window.location.host
+      ? window.location.host
+      : 'aiqx.network';
   const inviteUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}/?ref=${memberId}`
       : `https://aiqx.network/?ref=${memberId}`;
+  const inviteLinkLabel = `${inviteHost}/?ref=${memberId}`;
 
   const activeLevels = useMemo(() => {
     const arr = Array.isArray(user.activeLevels) ? user.activeLevels : [1];
@@ -422,18 +428,18 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
   const barHeights = ['28%', '42%', '56%', '70%', '84%'];
 
   return (
-    <div className="py-2">
-      {/* SINGLE UNIFIED DASHBOARD GRID */}
-      <section className="relative rounded-3xl bg-[#11161E] border border-[#1E2533] overflow-hidden">
+    <div className="py-2 space-y-5 sm:space-y-6">
+      {/* 1. STANDALONE HERO STAGE */}
+      <section className="relative rounded-3xl bg-[#11161E] border border-white/[0.06] shadow-[0_12px_40px_rgba(0,0,0,0.32)] overflow-hidden">
         {/* Optional Integrated Preview Strip (overlaid so height never shifts) */}
         {isPreviewMode && (
-          <div className="absolute top-0 inset-x-0 z-20 flex items-center justify-between px-6 sm:px-8 py-2 bg-[#0B0E11]/85 backdrop-blur-sm border-b border-[#1E2533] text-xs">
-            <span className="font-mono text-[#F5A623] font-semibold">ID {memberId}</span>
+          <div className="absolute top-0 inset-x-0 z-20 flex items-center justify-between px-5 sm:px-8 py-2.5 bg-[#0B0E11]/90 backdrop-blur-md border-b border-white/[0.08] text-xs">
+            <span className="font-mono text-[#F5A623] font-semibold">Previewing ID {memberId}</span>
             {onExitPreview && (
               <button
                 type="button"
                 onClick={onExitPreview}
-                className="text-[#8B949E] hover:text-white cursor-pointer transition-colors"
+                className="px-3 py-1 rounded-lg bg-[#171D27] hover:bg-[#1E2635] border border-white/[0.08] text-[#E6EDF3] hover:text-white font-semibold cursor-pointer transition-colors"
               >
                 Close
               </button>
@@ -442,7 +448,7 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
         )}
 
         {/* Row 1: Visual Hero Stage */}
-        <div className="relative h-[320px] sm:h-[310px] flex items-stretch border-b border-[#1E2533] overflow-hidden">
+        <div className="relative min-h-[300px] sm:min-h-[310px] flex items-stretch overflow-hidden">
           {/* Background Sculptural Render */}
           <img
             src={heroSculpture}
@@ -456,7 +462,11 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
             className="absolute inset-0 bg-gradient-to-r from-[#0B0E11] via-[#0B0E11]/90 sm:via-[#0B0E11]/75 to-[#0B0E11]/15"
           />
 
-          <div className="relative z-10 w-full p-5 sm:p-9 flex flex-col justify-between gap-4 sm:gap-7 max-w-2xl">
+          <div
+            className={`relative z-10 w-full p-5 sm:p-9 flex flex-col justify-between gap-5 sm:gap-7 max-w-2xl ${
+              isPreviewMode ? 'pt-12 sm:pt-14' : ''
+            }`}
+          >
             {/* Top Identity Line */}
             <div className="flex flex-wrap items-center gap-3 text-xs text-[#8B949E]">
               <span className="font-mono font-bold text-white tabular-nums">ID {memberId}</span>
@@ -507,7 +517,7 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
                   onClick={onRefreshData}
                   disabled={isRefreshing}
                   aria-label="Refresh"
-                  className="ml-auto sm:ml-1 hover:text-[#F5A623] disabled:opacity-50 transition-colors cursor-pointer"
+                  className="ml-auto sm:ml-1 hover:text-[#F5A623] disabled:opacity-50 transition-colors cursor-pointer shrink-0"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-[#F5A623]' : ''}`} />
                 </button>
@@ -530,37 +540,53 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
               )}
             </div>
 
-            {/* Actions & Minimal Invite Link */}
-            <div className="flex flex-wrap items-center gap-3">
-              {!isReadOnly && nextLockedTier ? (
-                <button
-                  type="button"
-                  onClick={() => onInspectTierLevel?.(nextLockedTier.level)}
-                  className="px-5 py-2.5 rounded-xl bg-[#F5A623] hover:bg-[#e59917] text-[#0B0E11] text-xs font-bold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <span>{nextLockedTier.name} · {nextLockedTier.entryFee.toLocaleString()}</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onInspectTierLevel?.(1)}
-                  className="px-5 py-2.5 rounded-xl bg-[#F5A623] hover:bg-[#e59917] text-[#0B0E11] text-xs font-bold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <span>Grow</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              )}
+            {/* Actions & Readable Invite Link */}
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 sm:gap-3">
+              <div className="flex items-center gap-2.5 sm:gap-3">
+                {!isReadOnly && nextLockedTier ? (
+                  <button
+                    type="button"
+                    onClick={() => onInspectTierLevel?.(nextLockedTier.level)}
+                    className="flex-1 sm:flex-none px-5 py-2.5 rounded-xl bg-[#F5A623] hover:bg-[#e59917] text-[#0B0E11] text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <span>{nextLockedTier.name} · {nextLockedTier.entryFee.toLocaleString()}</span>
+                    <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onInspectTierLevel?.(1)}
+                    className="flex-1 sm:flex-none px-5 py-2.5 rounded-xl bg-[#F5A623] hover:bg-[#e59917] text-[#0B0E11] text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <span>Grow</span>
+                    <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                )}
 
-              <div className="inline-flex items-center gap-1 p-1 pl-3 rounded-xl bg-[#0B0E11]/90 border border-[#1E2533] max-w-full">
-                <span className="font-mono text-xs text-[#C9D1D9] truncate max-w-[140px] sm:max-w-[200px]">
-                  ?ref={memberId}
+                {onNavigateToJoin && isReadOnly && (
+                  <button
+                    type="button"
+                    onClick={onNavigateToJoin}
+                    className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-[#11161E]/90 hover:bg-[#171D27] border border-[#1E2533] text-white text-xs font-semibold inline-flex items-center justify-center transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Join
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1 p-1 pl-3 rounded-xl bg-[#0B0E11]/90 border border-white/[0.08] w-full sm:w-auto sm:max-w-[290px] min-w-0">
+                <span
+                  title={inviteUrl}
+                  className="font-mono text-xs text-[#C9D1D9] truncate flex-1 min-w-0"
+                >
+                  {inviteLinkLabel}
                 </span>
                 <button
                   type="button"
                   onClick={() => handleCopy(inviteUrl, 'link')}
                   aria-label="Copy invite link"
-                  className="p-2 rounded-lg hover:bg-[#171D27] text-[#8B949E] hover:text-white transition-colors cursor-pointer"
+                  title="Copy invite link"
+                  className="p-2 rounded-lg bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.06] text-[#C9D1D9] hover:text-white transition-colors cursor-pointer shrink-0 active:scale-[0.97]"
                 >
                   {copiedKey === 'link' ? (
                     <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -572,232 +598,246 @@ export const AiqxDashboard: FC<AiqxDashboardProps> = ({
                   type="button"
                   onClick={handleShare}
                   aria-label="Share invite link"
-                  className="p-2 rounded-lg hover:bg-[#171D27] text-[#8B949E] hover:text-white transition-colors cursor-pointer"
+                  title="Share invite link"
+                  className="p-2 rounded-lg bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.06] text-[#C9D1D9] hover:text-white transition-colors cursor-pointer shrink-0 active:scale-[0.97]"
                 >
                   <Share2 className="w-3.5 h-3.5" />
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
-              {onNavigateToJoin && !isPreviewMode && (
+      {/* 2. STANDALONE 4-COLUMN KPI CARDS (Zero spreadsheet crossbars; clear button cues) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <button
+          type="button"
+          onClick={onNavigateToTeamPicture}
+          className="group rounded-2xl bg-[#11161E] hover:bg-[#171E29] border border-white/[0.06] hover:border-[#F5A623]/45 p-5 sm:p-6 text-left shadow-[0_6px_24px_rgba(0,0,0,0.22)] transition-all duration-150 cursor-pointer active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-[#8B949E] group-hover:text-[#C9D1D9] transition-colors">
+              Direct
+            </span>
+            <ArrowUpRight className="w-4 h-4 text-[#5C6678] group-hover:text-[#F5A623] transition-colors shrink-0" />
+          </div>
+          <div className="mt-2.5 text-2xl sm:text-3xl font-mono font-bold tabular-nums text-white leading-none">
+            {referrals.l1Count}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={onNavigateToTeamPicture}
+          className="group rounded-2xl bg-[#11161E] hover:bg-[#171E29] border border-white/[0.06] hover:border-[#F5A623]/45 p-5 sm:p-6 text-left shadow-[0_6px_24px_rgba(0,0,0,0.22)] transition-all duration-150 cursor-pointer active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-[#8B949E] group-hover:text-[#C9D1D9] transition-colors">
+              Community
+            </span>
+            <ArrowUpRight className="w-4 h-4 text-[#5C6678] group-hover:text-[#F5A623] transition-colors shrink-0" />
+          </div>
+          <div className="mt-2.5 text-2xl sm:text-3xl font-mono font-bold tabular-nums text-white leading-none">
+            {referrals.totalNetworkCount}
+          </div>
+        </button>
+
+        <div className="rounded-2xl bg-[#0F141B] border border-white/[0.04] p-5 sm:p-6">
+          <div className="text-xs font-medium text-[#8B949E]">Total Income</div>
+          <div className="mt-2.5 text-2xl sm:text-3xl font-mono font-bold tabular-nums text-emerald-400 leading-none">
+            {totalEarned.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onInspectTierLevel?.(nextLockedTier ? nextLockedTier.level : 1)}
+          className="group rounded-2xl bg-[#11161E] hover:bg-[#171E29] border border-white/[0.06] hover:border-[#F5A623]/45 p-5 sm:p-6 text-left shadow-[0_6px_24px_rgba(0,0,0,0.22)] transition-all duration-150 cursor-pointer active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-[#8B949E] group-hover:text-[#C9D1D9] transition-colors">
+              Tiers
+            </span>
+            <ArrowUpRight className="w-4 h-4 text-[#5C6678] group-hover:text-[#F5A623] transition-colors shrink-0" />
+          </div>
+          <div className="mt-2.5 text-2xl sm:text-3xl font-mono font-bold tabular-nums text-[#F5A623] leading-none">
+            {unlockedCount}
+            <span className="text-lg text-[#6E7681]">/{GROWTH_TIERS.length}</span>
+          </div>
+        </button>
+      </div>
+
+      {/* 3. TWO SEPARATE BREATHING PANELS (Growth Staircase & Income Breakdown) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-stretch">
+        {/* Left: Visual Ascending Growth Staircase */}
+        <section className="lg:col-span-7 rounded-3xl bg-[#11161E] border border-white/[0.06] shadow-[0_10px_32px_rgba(0,0,0,0.26)] p-6 sm:p-8 flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-3 mb-6">
+            <h2 className="text-base font-semibold tracking-tight text-white">Growth</h2>
+            <button
+              type="button"
+              onClick={() => onInspectTierLevel?.(nextLockedTier ? nextLockedTier.level : 1)}
+              className="px-3 py-1.5 rounded-lg bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.08] text-xs font-semibold text-[#C9D1D9] hover:text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <span>Open Tiers</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-5 gap-2.5 sm:gap-4 h-52 sm:h-60">
+            {GROWTH_TIERS.map((tier, idx) => {
+              const isUnlocked = activeLevels.includes(tier.level);
+              const isNext = nextLockedTier?.level === tier.level;
+
+              return (
                 <button
+                  key={tier.level}
                   type="button"
-                  onClick={onNavigateToJoin}
-                  className="px-4 py-2.5 rounded-xl bg-[#11161E]/90 hover:bg-[#171D27] border border-[#1E2533] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                  onClick={() => onInspectTierLevel?.(tier.level)}
+                  aria-label={`${tier.name} tier, ${isUnlocked ? 'active' : 'locked'}`}
+                  className="group h-full min-w-0 flex flex-col items-stretch gap-2.5 cursor-pointer rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60"
                 >
-                  Join
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Row 2: Hairline 4-Column KPI Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 divide-x divide-y lg:divide-y-0 divide-[#1E2533] border-b border-[#1E2533]">
-          <button
-            type="button"
-            onClick={onNavigateToTeamPicture}
-            className="p-5 sm:p-6 text-left hover:bg-[#171D27]/45 transition-colors cursor-pointer"
-          >
-            <div className="text-xs text-[#8B949E]">Direct</div>
-            <div className="mt-1.5 text-2xl sm:text-3xl font-mono font-bold tabular-nums text-white">
-              {referrals.l1Count}
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={onNavigateToTeamPicture}
-            className="p-5 sm:p-6 text-left hover:bg-[#171D27]/45 transition-colors cursor-pointer"
-          >
-            <div className="text-xs text-[#8B949E]">Community</div>
-            <div className="mt-1.5 text-2xl sm:text-3xl font-mono font-bold tabular-nums text-white">
-              {referrals.totalNetworkCount}
-            </div>
-          </button>
-
-          <div className="p-5 sm:p-6">
-            <div className="text-xs text-[#8B949E]">Total Income</div>
-            <div className="mt-1.5 text-2xl sm:text-3xl font-mono font-bold tabular-nums text-emerald-400">
-              {totalEarned.toLocaleString(undefined, { maximumFractionDigits: 2 })}
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => onInspectTierLevel?.(nextLockedTier ? nextLockedTier.level : 1)}
-            className="p-5 sm:p-6 text-left hover:bg-[#171D27]/45 transition-colors cursor-pointer"
-          >
-            <div className="text-xs text-[#8B949E]">Tiers</div>
-            <div className="mt-1.5 text-2xl sm:text-3xl font-mono font-bold tabular-nums text-[#F5A623]">
-              {unlockedCount}
-              <span className="text-lg text-[#6E7681]">/{GROWTH_TIERS.length}</span>
-            </div>
-          </button>
-        </div>
-
-        {/* Row 3: Integrated 2-Column Stage (Growth Staircase | Reward Split) */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[#1E2533]">
-          {/* Left: Visual Ascending Growth Staircase */}
-          <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-between">
-            <div className="flex items-center justify-between mb-6">
-              <h2 className="text-sm font-semibold text-white">Growth</h2>
-            </div>
-
-            <div className="grid grid-cols-5 gap-2.5 sm:gap-4 h-52 sm:h-60">
-              {GROWTH_TIERS.map((tier, idx) => {
-                const isUnlocked = activeLevels.includes(tier.level);
-                const isNext = nextLockedTier?.level === tier.level;
-
-                return (
-                  <button
-                    key={tier.level}
-                    type="button"
-                    onClick={() => onInspectTierLevel?.(tier.level)}
-                    aria-label={`${tier.name} tier, ${isUnlocked ? 'active' : 'locked'}`}
-                    className="group h-full min-w-0 flex flex-col items-stretch gap-2.5 cursor-pointer rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60"
-                  >
-                    <div className="flex-1 min-h-0 flex flex-col justify-end gap-2">
-                      <div className="shrink-0 text-center font-mono text-[11px] sm:text-xs tabular-nums text-[#8B949E] group-hover:text-white transition-colors">
-                        {tier.entryFee.toLocaleString()}
-                      </div>
-
-                      <div
-                        className={`relative w-full rounded-xl transition-transform duration-200 group-hover:-translate-y-1 flex flex-col justify-between p-2 sm:p-3 overflow-hidden border ${
-                          isUnlocked
-                            ? 'bg-gradient-to-t from-[#B9770E]/30 via-[#F5A623]/20 to-[#F5A623]/40 border-[#F5A623]/60'
-                            : isNext
-                            ? 'bg-gradient-to-t from-[#171D27] to-[#1E2533] border-[#F5A623]/40'
-                            : 'bg-[#0B0E11] border-[#1E2533] group-hover:border-[#2E384D]'
-                        }`}
-                        style={{ height: barHeights[idx] }}
-                      >
-                        <div className="flex items-center justify-end">
-                          {isUnlocked ? (
-                            <Check className="w-3.5 h-3.5 text-[#F5A623]" />
-                          ) : (
-                            <Lock className="w-3 h-3 text-[#4E5766]" />
-                          )}
-                        </div>
-                        <div className="hidden sm:block text-left font-mono text-[11px] tabular-nums text-emerald-400">
-                          +{tier.directReward}
-                        </div>
-                      </div>
+                  <div className="flex-1 min-h-0 flex flex-col justify-end gap-2">
+                    <div className="shrink-0 text-center font-mono text-[11px] sm:text-xs tabular-nums text-[#8B949E] group-hover:text-white transition-colors">
+                      {tier.entryFee.toLocaleString()}
                     </div>
 
                     <div
-                      className={`shrink-0 h-5 leading-5 text-center text-[11px] sm:text-xs font-medium truncate ${
-                        isUnlocked || isNext ? 'text-white' : 'text-[#6E7681]'
+                      className={`relative w-full rounded-xl transition-all duration-200 group-hover:-translate-y-1 flex flex-col justify-between p-2 sm:p-3 overflow-hidden border ${
+                        isUnlocked
+                          ? 'bg-gradient-to-t from-[#B9770E]/35 via-[#F5A623]/22 to-[#F5A623]/42 border-[#F5A623]/55 group-hover:border-[#F5A623]'
+                          : isNext
+                          ? 'bg-gradient-to-t from-[#171E2B] to-[#212B3D] border-[#F5A623]/40 group-hover:border-[#F5A623]/75'
+                          : 'bg-[#0B0E11]/90 border-white/[0.06] group-hover:border-white/[0.18] group-hover:bg-[#141A24]'
                       }`}
+                      style={{ height: barHeights[idx] }}
                     >
-                      {tier.name}
+                      <div className="flex items-center justify-end">
+                        {isUnlocked ? (
+                          <Check className="w-3.5 h-3.5 text-[#F5A623]" />
+                        ) : (
+                          <Lock className="w-3 h-3 text-[#5C6678] group-hover:text-[#C9D1D9] transition-colors" />
+                        )}
+                      </div>
+                      <div className="hidden sm:block text-left font-mono text-[11px] tabular-nums text-emerald-400">
+                        +{tier.directReward}
+                      </div>
                     </div>
-                  </button>
-                );
-              })}
+                  </div>
+
+                  <div
+                    className={`shrink-0 h-5 leading-5 text-center text-[11px] sm:text-xs font-medium truncate transition-colors ${
+                      isUnlocked || isNext ? 'text-white' : 'text-[#7D8590] group-hover:text-white'
+                    }`}
+                  >
+                    {tier.name}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Right: Clean Visual Income Breakdown */}
+        <section className="lg:col-span-5 rounded-3xl bg-[#11161E] border border-white/[0.06] shadow-[0_10px_32px_rgba(0,0,0,0.26)] p-6 sm:p-7 flex flex-col justify-between gap-6">
+          <div className="flex items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <h2 className="text-base font-semibold tracking-tight text-white">Income</h2>
+              <div className="flex items-baseline gap-1.5 font-mono tabular-nums">
+                <span className="text-2xl font-bold tracking-tight text-white leading-none">
+                  {incomeRows.earnedSum.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                </span>
+                <span className="text-[11px] font-medium text-[#7D8590]">AIQX</span>
+              </div>
+            </div>
+            <div className="scale-[0.72] origin-right -my-5 shrink-0">
+              <SplitDonut
+                totalEarned={incomeRows.earnedSum}
+                segments={incomeRows.donutSegments}
+              />
             </div>
           </div>
 
-          {/* Right: Clean Visual Income Breakdown */}
-          <div className="lg:col-span-5 p-6 sm:p-7 flex flex-col justify-between gap-6 bg-[#0B0E11]/25">
-            <div className="flex items-center justify-between gap-4">
-              <div className="space-y-1 min-w-0">
-                <h2 className="text-sm font-semibold text-white">Income</h2>
-                <div className="flex items-baseline gap-1.5 font-mono tabular-nums">
-                  <span className="text-2xl font-bold tracking-tight text-white leading-none">
-                    {incomeRows.earnedSum.toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                  </span>
-                  <span className="text-[11px] font-medium text-[#7D8590]">AIQX</span>
-                </div>
-              </div>
-              <div className="scale-[0.72] origin-right -my-5 shrink-0">
-                <SplitDonut
-                  totalEarned={incomeRows.earnedSum}
-                  segments={incomeRows.donutSegments}
-                />
-              </div>
-            </div>
-
-            {/* Core Tiers: clean label + share + total + hairline bar */}
-            <div className="space-y-4">
-              {incomeRows.coreRows.map((row) => (
-                <div
-                  key={row.key}
-                  title={
-                    row.latest
-                      ? `${row.label} · ${row.count} tx · Latest +${(Number(row.latest.amount) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })} AIQX`
-                      : `${row.label} (${row.shareLabel}) · ${row.count} tx`
-                  }
-                  className="space-y-2"
-                >
-                  <div className="flex items-baseline justify-between gap-3">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className={`w-2 h-2 rounded-full shrink-0 ${row.color}`} />
-                      <span className="text-[13px] font-medium text-white truncate">
-                        {row.label}
-                      </span>
-                      <span className="font-mono text-[11px] text-[#6E7681] shrink-0">
-                        {row.shareLabel}
-                      </span>
-                    </div>
-                    <div className="flex items-baseline gap-2 font-mono tabular-nums shrink-0">
-                      {row.latest && (
-                        <span className="text-[10px] font-medium text-emerald-400">
-                          +{(Number(row.latest.amount) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                        </span>
-                      )}
-                      <span className="text-sm font-semibold text-[#E6EDF3]">
-                        {row.total.toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="h-1 w-full rounded-full bg-[#171D27] overflow-hidden">
-                    <div
-                      className={`h-full rounded-full ${row.color}`}
-                      style={{ width: formatPctWidth(row.barPct) }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            {/* Bonus Rewards: minimal 2x2 grid */}
-            <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-[#1E2533]/80">
-              {incomeRows.bonusRows.map((row) => (
-                <div
-                  key={row.key}
-                  title={
-                    row.latest
-                      ? `${row.label} (${row.shareLabel}) · ${row.count} tx · Latest +${(Number(row.latest.amount) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })} AIQX`
-                      : `${row.label} (${row.shareLabel}) · ${row.count} tx`
-                  }
-                  className="rounded-xl bg-[#0D1117]/80 border border-[#1E2533] px-3.5 py-3 flex flex-col gap-1.5"
-                >
+          {/* Core Tiers: clean label + share + total + hairline bar */}
+          <div className="space-y-4">
+            {incomeRows.coreRows.map((row) => (
+              <div
+                key={row.key}
+                title={
+                  row.latest
+                    ? `${row.label} · ${row.count} tx · Latest +${(Number(row.latest.amount) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })} AIQX`
+                    : `${row.label} (${row.shareLabel}) · ${row.count} tx`
+                }
+                className="space-y-2"
+              >
+                <div className="flex items-baseline justify-between gap-3">
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${row.color}`} />
-                    <span className="text-[11px] font-medium text-[#8B949E] truncate">
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${row.color}`} />
+                    <span className="text-[13px] font-medium text-white truncate">
                       {row.label}
                     </span>
-                  </div>
-                  <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums">
-                    <span
-                      className={`text-sm font-semibold leading-none ${
-                        row.total > 0 ? 'text-white' : 'text-[#5C6678]'
-                      }`}
-                    >
-                      {row.total.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                    <span className="font-mono text-[11px] text-[#6E7681] shrink-0">
+                      {row.shareLabel}
                     </span>
+                  </div>
+                  <div className="flex items-baseline gap-2 font-mono tabular-nums shrink-0">
                     {row.latest && (
                       <span className="text-[10px] font-medium text-emerald-400">
                         +{(Number(row.latest.amount) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
                       </span>
                     )}
+                    <span className="text-sm font-semibold text-[#E6EDF3]">
+                      {row.total.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                    </span>
                   </div>
                 </div>
-              ))}
-            </div>
+                <div className="h-1.5 w-full rounded-full bg-[#0B0E11] overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${row.color}`}
+                    style={{ width: formatPctWidth(row.barPct) }}
+                  />
+                </div>
+              </div>
+            ))}
           </div>
-        </div>
-      </section>
+
+          {/* Bonus Rewards: open tonal list (no nested bordered boxes) */}
+          <div className="grid grid-cols-2 gap-x-5 gap-y-4 pt-5 border-t border-white/[0.06]">
+            {incomeRows.bonusRows.map((row) => (
+              <div
+                key={row.key}
+                title={
+                  row.latest
+                    ? `${row.label} (${row.shareLabel}) · ${row.count} tx · Latest +${(Number(row.latest.amount) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })} AIQX`
+                    : `${row.label} (${row.shareLabel}) · ${row.count} tx`
+                }
+                className="flex flex-col gap-1 min-w-0"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${row.color}`} />
+                  <span className="text-[11px] font-medium text-[#8B949E] truncate">
+                    {row.label}
+                  </span>
+                </div>
+                <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums">
+                  <span
+                    className={`text-sm font-semibold leading-none ${
+                      row.total > 0 ? 'text-white' : 'text-[#5C6678]'
+                    }`}
+                  >
+                    {row.total.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                  </span>
+                  {row.latest && (
+                    <span className="text-[10px] font-medium text-emerald-400">
+                      +{(Number(row.latest.amount) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                    </span>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
     </div>
   );
 };

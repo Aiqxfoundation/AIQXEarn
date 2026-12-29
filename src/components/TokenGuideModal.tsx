@@ -301,11 +301,10 @@ export const TokenGuideModal: FC<TokenGuideModalProps> = ({
   );
 
   return (
-    <div className="py-2 sm:py-3">
-      {/* SINGLE ARCHITECTURAL CANVAS */}
-      <section className="rounded-2xl bg-[#0F131A] border border-[#1E2533] overflow-hidden">
-        {/* Band 1: Sculptural Identity Header */}
-        <div className="relative min-h-[168px] sm:min-h-[188px] border-b border-[#1E2533]">
+    <div className="py-2 sm:py-3 space-y-5 sm:space-y-6">
+      {/* 1. STANDALONE IDENTITY HEADER */}
+      <section className="relative rounded-3xl bg-[#11161E] border border-white/[0.06] shadow-[0_12px_40px_rgba(0,0,0,0.3)] overflow-hidden">
+        <div className="relative min-h-[168px] sm:min-h-[188px]">
           <img
             src={heroSculpture}
             alt="AIQX token architecture"
@@ -314,7 +313,7 @@ export const TokenGuideModal: FC<TokenGuideModalProps> = ({
           />
           <div
             aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-t from-[#0F131A] via-[#0F131A]/75 to-[#0B0E11]/40"
+            className="absolute inset-0 bg-gradient-to-t from-[#11161E] via-[#11161E]/75 to-[#0B0E11]/40"
           />
 
           <div className="relative z-10 w-full h-full px-5 sm:px-8 py-5 flex flex-col justify-between gap-6">
@@ -326,7 +325,7 @@ export const TokenGuideModal: FC<TokenGuideModalProps> = ({
                     type="button"
                     onClick={onBack}
                     aria-label="Back to Home"
-                    className="w-8 h-8 rounded-lg bg-[#0B0E11]/75 hover:bg-[#171D27] border border-[#1E2533] text-[#8B949E] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60"
+                    className="w-9 h-9 rounded-xl bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.08] text-[#C9D1D9] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60"
                   >
                     <ArrowLeft className="w-4 h-4" />
                   </button>
@@ -338,7 +337,7 @@ export const TokenGuideModal: FC<TokenGuideModalProps> = ({
                 onClick={() => fetchTokenDetails(true)}
                 disabled={isRefreshing || isLoading}
                 aria-label="Refresh token details"
-                className="w-9 h-9 rounded-lg bg-[#0B0E11]/75 hover:bg-[#171D27] border border-[#232B3A] text-[#8B949E] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60"
+                className="w-9 h-9 rounded-xl bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.08] text-[#C9D1D9] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60"
               >
                 <RefreshCw className={`w-4 h-4 ${isRefreshing || isLoading ? 'animate-spin text-[#F5A623]' : ''}`} />
               </button>
@@ -347,21 +346,19 @@ export const TokenGuideModal: FC<TokenGuideModalProps> = ({
             {/* Primary Identity & Live Reference Price */}
             <div className="flex flex-wrap items-end justify-between gap-4">
               <div className="flex items-center gap-4 min-w-0">
-                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-[#0B0E11] border border-[#263042] flex items-center justify-center overflow-hidden shrink-0">
-                  {!logoFailed ? (
-                    <img
-                      src={details?.logoUrl || '/aiqx-logo.png'}
-                      alt={`${tokenName} emblem`}
-                      referrerPolicy="no-referrer"
-                      onError={() => setLogoFailed(true)}
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <span className="font-bold text-lg text-[#F5A623]">
-                      {tokenSymbol.slice(0, 1)}
-                    </span>
-                  )}
-                </div>
+                {!logoFailed ? (
+                  <img
+                    src={details?.logoUrl || '/aiqx-logo.png'}
+                    alt={`${tokenName} emblem`}
+                    referrerPolicy="no-referrer"
+                    onError={() => setLogoFailed(true)}
+                    className="w-12 h-12 sm:w-14 sm:h-14 object-contain shrink-0"
+                  />
+                ) : (
+                  <span className="w-12 h-12 sm:w-14 sm:h-14 flex items-center justify-center font-bold text-lg text-[#F5A623] shrink-0">
+                    {tokenSymbol.slice(0, 1)}
+                  </span>
+                )}
 
                 <div className="min-w-0">
                   <div className="flex items-baseline gap-2.5 flex-wrap">
@@ -391,69 +388,70 @@ export const TokenGuideModal: FC<TokenGuideModalProps> = ({
             </div>
           </div>
         </div>
+      </section>
 
-        {/* Non-blocking Error Strip */}
-        {error && (
-          <div
-            role="alert"
-            className="px-5 sm:px-8 py-2.5 bg-[#1F1417] border-b border-[#3D2229] flex items-center justify-between gap-3 text-xs text-rose-300"
+      {/* Non-blocking Error Strip */}
+      {error && (
+        <div
+          role="alert"
+          className="rounded-2xl px-5 py-3 bg-[#1F1417] border border-[#3D2229] flex items-center justify-between gap-3 text-xs text-rose-300"
+        >
+          <span className="truncate">{error}</span>
+          <button
+            type="button"
+            onClick={() => fetchTokenDetails(true)}
+            className="px-3 py-1 rounded-lg bg-[#2B1B1F] hover:bg-[#3A2429] font-semibold text-white hover:text-[#F5A623] transition-colors cursor-pointer shrink-0"
           >
-            <span className="truncate">{error}</span>
-            <button
-              type="button"
-              onClick={() => fetchTokenDetails(true)}
-              className="font-semibold text-white hover:text-[#F5A623] transition-colors cursor-pointer shrink-0"
-            >
-              Retry
-            </button>
-          </div>
-        )}
+            Retry
+          </button>
+        </div>
+      )}
 
-        {/* Band 2: 4-Metric Hairline Strip (Token Details Only) */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-y sm:divide-y-0 divide-[#1E2533] border-b border-[#1E2533] bg-[#0D1117]/60">
-          <div className="px-5 sm:px-8 py-4">
-            <div className="text-[11px] font-medium text-[#7D8590]">Total Supply</div>
-            <div className="mt-1.5 font-mono text-base sm:text-lg font-semibold tabular-nums text-white leading-none truncate">
-              {supplyDisplay}
-            </div>
-          </div>
-          <div className="px-5 sm:px-8 py-4">
-            <div className="text-[11px] font-medium text-[#7D8590]">FDV</div>
-            <div className="mt-1.5 font-mono text-base sm:text-lg font-semibold tabular-nums text-white leading-none truncate">
-              {formatUsdCompact(fdvValue)}
-            </div>
-          </div>
-          <div className="px-5 sm:px-8 py-4">
-            <div className="text-[11px] font-medium text-[#7D8590]">Holders</div>
-            <div className="mt-1.5 font-mono text-base sm:text-lg font-semibold tabular-nums text-white leading-none truncate">
-              {isLoading && !details ? '—' : holdersDisplay}
-            </div>
-          </div>
-          <div className="px-5 sm:px-8 py-4">
-            <div className="text-[11px] font-medium text-[#7D8590]">Decimals</div>
-            <div className="mt-1.5 font-mono text-base sm:text-lg font-semibold tabular-nums text-white leading-none">
-              {decimalsDisplay}
-            </div>
+      {/* 2. STANDALONE 4-METRIC CARDS */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
+        <div className="rounded-2xl bg-[#11161E] border border-white/[0.06] p-5">
+          <div className="text-xs font-medium text-[#8B949E]">Total Supply</div>
+          <div className="mt-2 font-mono text-lg sm:text-xl font-bold tabular-nums text-white leading-none truncate">
+            {supplyDisplay}
           </div>
         </div>
-
-        {/* Band 3: On-Chain Overview (rendered when verified description exists) */}
-        {details?.description && (
-          <div className="px-5 sm:px-8 py-6 border-b border-[#1E2533]">
-            <h2 className="text-xs font-semibold text-[#8B949E] mb-2.5">About {tokenName}</h2>
-            <p className="text-sm leading-relaxed text-[#C9D1D9] max-w-3xl">
-              {details.description}
-            </p>
+        <div className="rounded-2xl bg-[#11161E] border border-white/[0.06] p-5">
+          <div className="text-xs font-medium text-[#8B949E]">FDV</div>
+          <div className="mt-2 font-mono text-lg sm:text-xl font-bold tabular-nums text-white leading-none truncate">
+            {formatUsdCompact(fdvValue)}
           </div>
-        )}
-
-        {/* Band 4: Complete Token Specifications Ledger */}
-        <div className="border-b border-[#1E2533]">
-          <div className="px-5 sm:px-8 py-3.5 bg-[#0D1117]/40 border-b border-[#1E2533]">
-            <h2 className="text-xs font-semibold text-[#8B949E]">Token Specifications</h2>
+        </div>
+        <div className="rounded-2xl bg-[#11161E] border border-white/[0.06] p-5">
+          <div className="text-xs font-medium text-[#8B949E]">Holders</div>
+          <div className="mt-2 font-mono text-lg sm:text-xl font-bold tabular-nums text-white leading-none truncate">
+            {isLoading && !details ? '—' : holdersDisplay}
           </div>
+        </div>
+        <div className="rounded-2xl bg-[#11161E] border border-white/[0.06] p-5">
+          <div className="text-xs font-medium text-[#8B949E]">Decimals</div>
+          <div className="mt-2 font-mono text-lg sm:text-xl font-bold tabular-nums text-white leading-none">
+            {decimalsDisplay}
+          </div>
+        </div>
+      </div>
 
-          <div className="divide-y divide-[#1E2533] text-xs">
+      {/* 3. ON-CHAIN OVERVIEW (rendered when verified description exists) */}
+      {details?.description && (
+        <section className="rounded-2xl bg-[#11161E] border border-white/[0.06] px-5 sm:px-8 py-6">
+          <h2 className="text-xs font-semibold text-[#8B949E] mb-2.5">About {tokenName}</h2>
+          <p className="text-sm leading-relaxed text-[#C9D1D9] max-w-3xl">
+            {details.description}
+          </p>
+        </section>
+      )}
+
+      {/* 4. TOKEN SPECIFICATIONS PANEL */}
+      <section className="rounded-2xl bg-[#11161E] border border-white/[0.06] shadow-[0_10px_32px_rgba(0,0,0,0.24)] overflow-hidden">
+        <div className="px-5 sm:px-8 py-4 border-b border-white/[0.06]">
+          <h2 className="text-sm font-semibold text-white">Token Specifications</h2>
+        </div>
+
+        <div className="divide-y divide-white/[0.05] text-xs">
             <div className="px-5 sm:px-8 py-3.5 flex items-center justify-between gap-4">
               <span className="text-[#8B949E]">Token Name</span>
               <span className="font-medium text-white text-right">{tokenName}</span>
@@ -548,16 +546,16 @@ export const TokenGuideModal: FC<TokenGuideModalProps> = ({
               </div>
             )}
           </div>
-        </div>
+        </section>
 
-        {/* Band 6: Action Footer */}
-        <div className="px-5 sm:px-8 py-4 bg-[#0B0E11]/40 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
+        {/* 5. STANDALONE ACTION FOOTER */}
+        <div className="rounded-2xl bg-[#11161E] border border-white/[0.06] px-5 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <a
               href={getExplorerUrl(mintAddress, 'address', 'mainnet-beta')}
               target="_blank"
               rel="noreferrer"
-              className="px-4 py-2 rounded-lg bg-[#11161E] hover:bg-[#171D27] border border-[#1E2533] text-xs font-medium text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60"
+              className="px-4 py-2.5 rounded-xl bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.08] text-xs font-semibold text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60"
             >
               <span>Solana Explorer</span>
               <ExternalLink className="w-3.5 h-3.5 text-[#8B949E]" />
@@ -566,7 +564,7 @@ export const TokenGuideModal: FC<TokenGuideModalProps> = ({
             <button
               type="button"
               onClick={() => handleCopy(mintAddress, 'mint')}
-              className="px-4 py-2 rounded-lg bg-[#11161E] hover:bg-[#171D27] border border-[#1E2533] text-xs font-medium text-[#E6EDF3] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60"
+              className="px-4 py-2.5 rounded-xl bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.08] text-xs font-semibold text-[#E6EDF3] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60"
             >
               {copiedKey === 'mint' ? (
                 <>
@@ -586,14 +584,13 @@ export const TokenGuideModal: FC<TokenGuideModalProps> = ({
             <button
               type="button"
               onClick={onNavigateToTrade}
-              className="px-4 py-2 rounded-lg bg-[#F5A623] hover:bg-[#E59917] text-[#0B0E11] text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/70"
+              className="px-5 py-2.5 rounded-xl bg-[#F5A623] hover:bg-[#E59917] text-[#0B0E11] text-xs font-bold shadow-[0_6px_20px_rgba(245,166,35,0.22)] inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/70"
             >
               <span>Trade {tokenSymbol}</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
-      </section>
     </div>
   );
 };

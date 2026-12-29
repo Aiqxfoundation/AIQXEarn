@@ -43,3 +43,23 @@ export const GROWTH_TIERS: GrowthTier[] = MATRIX_LEVELS_CONFIG.map((cfg) => ({
 export function getGrowthTier(level: number): GrowthTier {
   return GROWTH_TIERS.find((t) => t.level === level) || GROWTH_TIERS[0];
 }
+
+/**
+ * Enforces strict sequential tier unlocking (Starter -> Builder -> Leader -> Partner -> Founder).
+ * Returns the lowest prerequisite tier that must be unlocked before `targetLevel`, or null if eligible.
+ */
+export function getMissingPrerequisiteTier(
+  activeLevels: number[] | undefined,
+  targetLevel: number
+): GrowthTier | null {
+  if (!Number.isInteger(targetLevel) || targetLevel < 2 || targetLevel > GROWTH_TIERS.length) {
+    return null;
+  }
+  const owned = new Set(Array.isArray(activeLevels) ? activeLevels : [1]);
+  for (let lvl = 1; lvl < targetLevel; lvl++) {
+    if (!owned.has(lvl)) {
+      return getGrowthTier(lvl);
+    }
+  }
+  return null;
+}

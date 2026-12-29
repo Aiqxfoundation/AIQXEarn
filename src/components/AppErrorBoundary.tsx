@@ -54,7 +54,7 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
             <img
               src="/aiqx-logo.png"
               alt="AIQX"
-              className="w-10 h-10 rounded-full object-cover mx-auto ring-1 ring-[#1E2533]"
+              className="w-10 h-10 object-contain mx-auto"
             />
             <div className="space-y-1.5">
               <h2 className="text-base font-bold text-white">Display interrupted</h2>

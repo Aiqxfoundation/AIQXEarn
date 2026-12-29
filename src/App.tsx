@@ -5,11 +5,13 @@ import { Header, NavigationTab } from './components/Header';
 import { AiqxDashboard } from './components/AiqxDashboard';
 import { NetworkGrowthPage } from './components/NetworkGrowthPage';
 import { DocsSection } from './components/DocsSection';
+import { TermsPage } from './components/TermsPage';
 import { DexTerminalPage } from './components/DexTerminalPage';
 import { JoinSection } from './components/JoinSection';
 import { TokenGuideModal } from './components/TokenGuideModal';
 import { TotalTeamPicture } from './components/matrix/TotalTeamPicture';
 import { LandingHero } from './components/LandingHero';
+import { GuestStartView } from './components/GuestStartView';
 import { ToastProvider, useToast } from './components/AppToastProvider';
 
 import { PublicKey } from '@solana/web3.js';
@@ -21,6 +23,7 @@ import {
   prepareAtomicLevelUpgradeTransaction,
   confirmTransactionHttp,
 } from './lib/solana';
+import { getGrowthTier, getMissingPrerequisiteTier } from './lib/tiers';
 import { dedupedFetchJson, isWithinCooldown } from './lib/fetchGuard';
 import {
   getFastCache,
@@ -102,7 +105,6 @@ function AppContent() {
     clearNotice();
   }, [notice, clearNotice, showWarning]);
 
-  const [initialRootCache] = useState<any>(() => getFastCache('user:1', 300_000));
   const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
   const [activeTab, setActiveTabState] = useState<NavigationTab>('landing');
   const [visitedTabs, setVisitedTabs] = useState<Set<NavigationTab>>(
@@ -125,8 +127,6 @@ function AppContent() {
   const [selectedTierLevel, setSelectedTierLevel] = useState<number>(1);
   const [isActivatingTier, setIsActivatingTier] = useState<boolean>(false);
   const [isJoinModalOpen, setIsJoinModalOpen] = useState<boolean>(false);
-  const [openTermsNonce, setOpenTermsNonce] = useState<number>(0);
-  const [isLoadingMember, setIsLoadingMember] = useState<boolean>(() => !initialRootCache?.user);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
 
   // Real On-Chain Pool Metrics (Raydium v3 + Solana RPC)
@@ -161,14 +161,10 @@ function AppContent() {
   // Member Lookup State
   const [previewIdInput, setPreviewIdInput] = useState<string>('');
   const [isPreviewMode, setIsPreviewMode] = useState<boolean>(false);
-  const [previewUserData, setPreviewUserData] = useState<UserRecord | null>(
-    () => initialRootCache?.user || null
-  );
-  const [previewEarningsData, setPreviewEarningsData] = useState<EarningsPayload | null>(
-    () => initialRootCache?.earnings || null
-  );
+  const [previewUserData, setPreviewUserData] = useState<UserRecord | null>(null);
+  const [previewEarningsData, setPreviewEarningsData] = useState<EarningsPayload | null>(null);
   const [previewReferralsData, setPreviewReferralsData] = useState<typeof EMPTY_REFERRALS | null>(
-    () => initialRootCache?.referrals || null
+    null
   );
 
   const [aiqxBalance, setAiqxBalance] = useState<number>(0);
@@ -182,7 +178,6 @@ function AppContent() {
   const lastManualRefreshRef = useRef<number>(0);
   const lastPoolFetchRef = useRef<number>(0);
   const hasWarmedAppRef = useRef<boolean>(false);
-  const hasLoadedRootRef = useRef<boolean>(false);
 
   // Extract ?ref= from URL
   useEffect(() => {
@@ -192,6 +187,18 @@ function AppContent() {
       if (ref) setReferralParam(ref);
     }
   }, []);
+
+  // Close Join modal on Escape key
+  useEffect(() => {
+    if (!isJoinModalOpen || typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsJoinModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isJoinModalOpen]);
 
   // Fetch strictly real pool metrics from server (single-flight deduplicated)
   const loadPoolMetrics = useCallback(async () => {
@@ -294,15 +301,12 @@ function AppContent() {
         setPreviewUserData(cached.user);
         setPreviewEarningsData(cached.earnings || EMPTY_EARNINGS);
         setPreviewReferralsData(cached.referrals || EMPTY_REFERRALS);
-        setIsLoadingMember(false);
         if (enterPreviewMode) {
           setIsPreviewMode(true);
           if (navigateToDashboard) {
             setActiveTab('dashboard');
           }
         }
-      } else {
-        setIsLoadingMember(true);
       }
 
       try {
@@ -353,10 +357,6 @@ function AppContent() {
           });
         }
         return Boolean(cached?.user);
-      } finally {
-        if (seq === previewLoadSeqRef.current) {
-          setIsLoadingMember(false);
-        }
       }
     },
     [setActiveTab, showError, showWarning]
@@ -367,25 +367,13 @@ function AppContent() {
     loadPlatformData();
   }, [loadPlatformData]);
 
-  // Lazy-load root member & secondary tab caches only when user enters the app (zero wasted load on landing bounces)
+  // Warm non-personal secondary caches after leaving landing page (never silently load ID 1 for guests)
   useEffect(() => {
     if (activeTab === 'landing') return;
-    if (!hasLoadedRootRef.current) {
-      hasLoadedRootRef.current = true;
-      loadPreviewMember('1', false, false);
-    }
     if (hasWarmedAppRef.current) return;
     hasWarmedAppRef.current = true;
 
     const prefetchTimer = window.setTimeout(() => {
-      if (activeTab === 'dashboard' || activeTab === 'tiers') {
-        prefetchJson(
-          `/api/matrix/slot-detail?id=1&level=1&traceOffset=0&traceLimit=50`,
-          'slot:1:1',
-          true
-        );
-        prefetchJson(`/api/team/picture/1?summary=1`, 'team:summary:1', false);
-      }
       if (activeTab === 'terminal') {
         prefetchJson(
           `/api/market/ohlcv?pool=${encodeURIComponent(VERIFIED_POOL_ADDRESS)}&token=${encodeURIComponent(OFFICIAL_AIQX_MINT)}&timeframe=day&aggregate=1&limit=300&currency=usd`,
@@ -399,7 +387,7 @@ function AppContent() {
     return () => {
       window.clearTimeout(prefetchTimer);
     };
-  }, [activeTab, loadPreviewMember]);
+  }, [activeTab]);
 
   // Visibility-aware 60s pool polling ONLY on tabs that actually display market prices
   useEffect(() => {
@@ -515,26 +503,23 @@ function AppContent() {
   const handleClearPreview = () => {
     setIsPreviewMode(false);
     setPreviewIdInput('');
-    if (userData) {
-      setPreviewUserData(null);
-      setPreviewEarningsData(null);
-      setPreviewReferralsData(null);
-    } else {
-      loadPreviewMember('1', false, false);
-    }
+    setPreviewUserData(null);
+    setPreviewEarningsData(null);
+    setPreviewReferralsData(null);
   };
 
-  const displayUser = isPreviewMode ? previewUserData : userData || previewUserData;
+  // Guests never silently fall back to ID 1 — they only view a member account when explicitly previewing or connected
+  const displayUser = isPreviewMode ? previewUserData : userData;
   const displayEarnings = isPreviewMode
     ? previewEarningsData || EMPTY_EARNINGS
     : userData
     ? earningsData
-    : previewEarningsData || EMPTY_EARNINGS;
+    : EMPTY_EARNINGS;
   const displayReferrals = isPreviewMode
     ? previewReferralsData || EMPTY_REFERRALS
     : userData
     ? referralsData
-    : previewReferralsData || EMPTY_REFERRALS;
+    : EMPTY_REFERRALS;
 
   const isReadOnlyAccount = Boolean(
     isPreviewMode ||
@@ -549,6 +534,16 @@ function AppContent() {
     if (activatingTierRef.current) return;
     if (isReadOnlyAccount || !userData || !publicKey) {
       showWarning('Connect this member wallet to unlock tiers.', { title: 'Wallet Required' });
+      return;
+    }
+
+    const missingPrereq = getMissingPrerequisiteTier(userData.activeLevels, tierConfig.level);
+    if (missingPrereq) {
+      setSelectedTierLevel(missingPrereq.level);
+      showWarning(
+        `Unlock ${missingPrereq.name} first before unlocking ${getGrowthTier(tierConfig.level).name}.`,
+        { title: 'Previous Tier Required' }
+      );
       return;
     }
 
@@ -656,8 +651,7 @@ function AppContent() {
         solBalance={solBalance}
         onOpenTokenGuide={() => setActiveTab('token-info')}
         onOpenTerms={() => {
-          setOpenTermsNonce((n) => n + 1);
-          setActiveTab('docs');
+          setActiveTab('terms');
           if (typeof window !== 'undefined') {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }
@@ -681,30 +675,6 @@ function AppContent() {
             : 'flex-1 max-w-7xl w-full min-w-0 mx-auto px-4 sm:px-6 lg:px-8 py-6'
         }
       >
-        {(activeTab === 'dashboard' || activeTab === 'tiers') && !displayUser && (
-          <div className="rounded-2xl bg-[#11161E] border border-[#1E2533] p-10 min-h-[520px] flex items-center justify-center text-center">
-            {isLoadingMember ? (
-              <div className="space-y-2">
-                <div className="w-8 h-8 mx-auto rounded-full border-2 border-[#1E2533] border-t-[#F5A623] animate-spin" />
-                <p className="text-xs text-[#8B949E]">Loading member data...</p>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <p className="text-sm font-medium text-white">Unable to load member profile</p>
-                <p className="text-xs text-[#8B949E]">
-                  Check your connection and retry loading the network overview.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => loadPreviewMember('1', false, false)}
-                  className="px-4 py-2 rounded-lg bg-[#F5A623] hover:bg-[#E59917] text-[#0B0E11] text-xs font-bold cursor-pointer transition-colors"
-                >
-                  Retry
-                </button>
-              </div>
-            )}
-          </div>
-        )}
 
         {visitedTabs.has('landing') && (
           <div className={activeTab === 'landing' ? '' : 'hidden'}>
@@ -724,37 +694,58 @@ function AppContent() {
           </div>
         )}
 
-        {visitedTabs.has('dashboard') && displayUser && (
+        {visitedTabs.has('dashboard') && (
           <div className={activeTab === 'dashboard' ? '' : 'hidden'}>
-            <AiqxDashboard
-              config={config}
-              user={displayUser}
-              earnings={displayEarnings}
-              referrals={displayReferrals}
-              aiqxBalance={aiqxBalance}
-              solBalance={solBalance}
-              baseTokenPriceUsd={poolMetrics.baseTokenPriceUsd}
-              isPreviewMode={isPreviewMode}
-              isReadOnly={isReadOnlyAccount}
-              isRefreshing={isRefreshing}
-              onExitPreview={handleClearPreview}
-              onPreviewMemberId={(id) => {
-                setPreviewIdInput(String(id));
-                loadPreviewMember(String(id), true, true);
-              }}
-              onNavigateToDocs={() => setActiveTab('docs')}
-              onNavigateToTeamPicture={() => setActiveTab('team-picture')}
-              onNavigateToJoin={() => setIsJoinModalOpen(true)}
-              onInspectTierLevel={(level) => {
-                setSelectedTierLevel(level);
-                setActiveTab('tiers');
-              }}
-              onRefreshData={handleRefreshAll}
-            />
+            {isPreviewMode || (isRegistered && userData) ? (
+              displayUser && (
+                <AiqxDashboard
+                  config={config}
+                  user={displayUser}
+                  earnings={displayEarnings}
+                  referrals={displayReferrals}
+                  aiqxBalance={aiqxBalance}
+                  solBalance={solBalance}
+                  baseTokenPriceUsd={poolMetrics.baseTokenPriceUsd}
+                  isPreviewMode={isPreviewMode}
+                  isReadOnly={isReadOnlyAccount}
+                  isRefreshing={isRefreshing}
+                  onExitPreview={handleClearPreview}
+                  onPreviewMemberId={(id) => {
+                    setPreviewIdInput(String(id));
+                    loadPreviewMember(String(id), true, true);
+                  }}
+                  onNavigateToDocs={() => setActiveTab('docs')}
+                  onNavigateToTeamPicture={() => setActiveTab('team-picture')}
+                  onNavigateToJoin={isRegistered ? undefined : () => setIsJoinModalOpen(true)}
+                  onInspectTierLevel={(level) => {
+                    setSelectedTierLevel(level);
+                    setActiveTab('tiers');
+                  }}
+                  onRefreshData={handleRefreshAll}
+                />
+              )
+            ) : (
+              <GuestStartView
+                platformStats={platformStats}
+                referralParam={referralParam}
+                isRefreshing={isRefreshing}
+                onOpenJoin={() => setIsJoinModalOpen(true)}
+                onExploreTiers={(level = 1) => {
+                  setSelectedTierLevel(level);
+                  setActiveTab('tiers');
+                }}
+                onExploreCommunity={() => setActiveTab('team-picture')}
+                onPreviewMemberId={(id) => {
+                  setPreviewIdInput(String(id));
+                  loadPreviewMember(String(id), true, true);
+                }}
+                onRefreshStats={handleRefreshAll}
+              />
+            )}
           </div>
         )}
 
-        {visitedTabs.has('tiers') && displayUser && (
+        {visitedTabs.has('tiers') && (
           <div className={activeTab === 'tiers' ? '' : 'hidden'}>
             <NetworkGrowthPage
               config={config}
@@ -762,6 +753,7 @@ function AppContent() {
               selectedLevel={selectedTierLevel}
               onSelectLevel={setSelectedTierLevel}
               onActivateTier={handleActivateTier}
+              onOpenJoin={() => setIsJoinModalOpen(true)}
               onPreviewMemberId={(id) => {
                 setPreviewIdInput(String(id));
                 loadPreviewMember(String(id), true, true);
@@ -808,11 +800,16 @@ function AppContent() {
           <div className={activeTab === 'docs' ? '' : 'hidden'}>
             <DocsSection
               config={config}
-              openTermsNonce={openTermsNonce}
               onNavigateToGrowth={() => setActiveTab('tiers')}
               onNavigateToJoin={() => setIsJoinModalOpen(true)}
               onBack={() => setActiveTab('dashboard')}
             />
+          </div>
+        )}
+
+        {visitedTabs.has('terms') && (
+          <div className={activeTab === 'terms' ? '' : 'hidden'}>
+            <TermsPage />
           </div>
         )}
 
@@ -831,24 +828,41 @@ function AppContent() {
 
       {/* Join AIQX Network Modal */}
       {isJoinModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-          <div className="relative w-full max-w-2xl bg-[#11161E] border border-[#1E2533] rounded-2xl p-5 sm:p-6 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-4 border-b border-[#1E2533]">
-              <h3 className="text-base font-bold text-white">Join AIQX Network</h3>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setIsJoinModalOpen(false);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="join-modal-title"
+            className="relative w-full max-w-[440px] bg-[#0F131A] border border-white/[0.08] shadow-[0_28px_72px_rgba(0,0,0,0.72)] rounded-3xl p-5 sm:p-6 max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between pb-4 border-b border-white/[0.06]">
+              <h3 id="join-modal-title" className="text-base font-bold tracking-tight text-white">
+                Join Network
+              </h3>
               <button
                 type="button"
                 onClick={() => setIsJoinModalOpen(false)}
                 aria-label="Close join modal"
-                className="p-1.5 rounded-lg bg-[#0B0E11] hover:bg-[#171D27] text-[#8B949E] hover:text-white transition-colors cursor-pointer"
+                className="w-8 h-8 rounded-xl bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.08] text-[#C9D1D9] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 active:scale-[0.96]"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="pt-4">
+            <div className="pt-5">
               <JoinSection
                 config={config}
-                initialReferral={referralParam || String(displayUser?.id || 1)}
+                initialReferral={
+                  referralParam ||
+                  (isPreviewMode && previewUserData?.id ? String(previewUserData.id) : '')
+                }
                 aiqxBalance={aiqxBalance}
                 solBalance={solBalance}
                 isRegistered={isRegistered}
@@ -888,8 +902,7 @@ function AppContent() {
           <button
             type="button"
             onClick={() => {
-              setOpenTermsNonce((n) => n + 1);
-              setActiveTab('docs');
+              setActiveTab('terms');
               if (typeof window !== 'undefined') {
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }
