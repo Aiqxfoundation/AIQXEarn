@@ -221,12 +221,13 @@ export const AiqxSlotModal: FC<AiqxSlotModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/85 backdrop-blur-md animate-fadeIn overflow-y-auto">
+    <div className="aiqx-backdrop-in fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-[#05070A]/82 backdrop-blur-md overflow-y-auto">
       <div className="fixed inset-0" onClick={onClose} />
 
-      <div className="relative w-full max-w-4xl max-h-[92vh] flex flex-col bg-[#11161E] border border-[#1E2533] rounded-2xl shadow-2xl overflow-hidden z-10">
+      <div className="aiqx-modal-in relative w-full max-w-4xl max-h-[92vh] flex flex-col bg-[#0F131A]/98 backdrop-blur-2xl border border-white/[0.09] rounded-3xl shadow-[0_28px_72px_rgba(0,0,0,0.78),inset_0_1px_0_rgba(255,255,255,0.07)] overflow-hidden z-10">
+        <span aria-hidden="true" className="pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent via-[#F5A623]/45 to-transparent" />
         {/* Modal Top Header */}
-        <div className="flex items-center justify-between p-5 sm:p-6 border-b border-[#1E2533] bg-[#0B0E11] shrink-0">
+        <div className="flex items-center justify-between p-5 sm:p-6 border-b border-white/[0.06] bg-[#0B0E11]/80 shrink-0">
           <div className="flex items-center space-x-3.5">
             <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-[#F5A623]/20 to-transparent border border-[#F5A623]/40 flex items-center justify-center font-mono font-black text-xl text-[#F5A623] shadow-[0_0_15px_rgba(245,166,35,0.25)]">
               Slot {levelConfig.level}

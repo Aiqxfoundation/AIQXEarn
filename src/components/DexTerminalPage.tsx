@@ -42,17 +42,20 @@ export const DexTerminalPage: FC<DexTerminalPageProps> = ({
       {poolError && !poolMetrics.loaded && (
         <div
           role="alert"
-          className="sm:absolute sm:top-0 sm:right-0 z-20 rounded-xl bg-[#1F1417]/95 backdrop-blur-sm border border-rose-500/35 px-3.5 py-2 flex items-center justify-between sm:justify-start gap-3 text-xs text-rose-300 shadow-lg"
+          className="aiqx-popover-in sm:absolute sm:top-0 sm:right-0 z-20 relative overflow-hidden rounded-2xl bg-[#0F131A]/95 backdrop-blur-2xl border border-rose-500/25 px-3.5 py-2.5 flex items-center justify-between sm:justify-start gap-3 text-xs shadow-[0_20px_48px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.05)]"
         >
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-400" />
-            <span className="truncate max-w-[260px]">{poolError}</span>
+          <span aria-hidden="true" className="pointer-events-none absolute inset-x-4 top-0 h-px bg-gradient-to-r from-transparent via-rose-400/50 to-transparent" />
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-7 h-7 rounded-lg bg-rose-500/12 border border-rose-500/25 flex items-center justify-center shrink-0">
+              <AlertCircle className="w-3.5 h-3.5 text-rose-400" />
+            </span>
+            <span className="text-[#E6EDF3] truncate max-w-[260px]">{poolError}</span>
           </div>
           <button
             type="button"
             onClick={onRefreshPool}
             disabled={isPoolLoading}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#171D27] hover:bg-[#1E2533] text-white font-medium transition-colors cursor-pointer shrink-0"
+            className="h-7 inline-flex items-center gap-1.5 px-3 rounded-lg bg-[#F5A623] hover:bg-[#E59917] text-[#0B0E11] font-bold transition-colors cursor-pointer shrink-0 disabled:opacity-60"
           >
             <RefreshCw className={`w-3 h-3 ${isPoolLoading ? 'animate-spin' : ''}`} />
             <span>Retry</span>

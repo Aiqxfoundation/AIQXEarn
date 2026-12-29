@@ -470,10 +470,13 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
         {swapError && (
           <div
             role="alert"
-            className="absolute left-0 right-0 bottom-full mb-2 z-20 flex items-start gap-2 p-2.5 rounded-lg bg-[#1F1417]/95 backdrop-blur-sm border border-rose-500/30 text-rose-400 text-xs shadow-lg"
+            className="aiqx-popup-in absolute left-0 right-0 bottom-full mb-2.5 z-20 overflow-hidden flex items-center gap-3 p-3 rounded-2xl bg-[#0F131A]/95 backdrop-blur-2xl border border-rose-500/25 shadow-[0_20px_48px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(255,255,255,0.05)]"
           >
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span className="flex-1">{swapError}</span>
+            <span aria-hidden="true" className="pointer-events-none absolute inset-x-5 top-0 h-px bg-gradient-to-r from-transparent via-rose-400/50 to-transparent" />
+            <span className="w-8 h-8 rounded-xl bg-rose-500/12 border border-rose-500/25 flex items-center justify-center shrink-0">
+              <AlertCircle className="w-4 h-4 text-rose-400" />
+            </span>
+            <span className="flex-1 text-xs text-[#E6EDF3] leading-relaxed">{swapError}</span>
           </div>
         )}
 

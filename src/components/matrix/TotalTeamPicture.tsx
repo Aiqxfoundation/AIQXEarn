@@ -11,6 +11,7 @@ import {
   ChevronRight,
   ChevronLeft,
   GitBranch,
+  AlertCircle,
 } from 'lucide-react';
 import { UserRecord } from '../../lib/referral-engine';
 import { AppConfig, formatAddress, getExplorerUrl } from '../../lib/solana';
@@ -820,14 +821,20 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
       {summaryError && (
         <div
           role="alert"
-          className="rounded-2xl px-5 py-3 bg-[#1F1417] border border-[#3D2229] flex items-center justify-between gap-3 text-xs text-rose-300"
+          className="aiqx-popover-in relative overflow-hidden rounded-2xl px-4 py-3 bg-[#0F131A]/95 backdrop-blur-xl border border-rose-500/25 shadow-[0_16px_40px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.05)] flex items-center justify-between gap-3 text-xs"
         >
-          <span className="truncate">{summaryError}</span>
-          <div className="flex items-center gap-3 shrink-0">
+          <span aria-hidden="true" className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-rose-400/50 to-transparent" />
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-rose-500/12 border border-rose-500/25 flex items-center justify-center shrink-0">
+              <AlertCircle className="w-4 h-4 text-rose-400" />
+            </span>
+            <span className="text-[#E6EDF3] truncate">{summaryError}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => loadRootSummary(activeRootTarget, true)}
-              className="px-3 py-1 rounded-lg bg-[#2B1B1F] hover:bg-[#3A2429] text-white font-semibold hover:text-[#F5A623] transition-colors cursor-pointer"
+              className="h-8 px-3.5 rounded-xl bg-[#F5A623] hover:bg-[#E59917] text-[#0B0E11] font-bold transition-colors cursor-pointer active:scale-[0.97]"
             >
               Retry
             </button>
@@ -835,7 +842,7 @@ export const TotalTeamPicture: FC<TotalTeamPictureProps> = ({
               type="button"
               onClick={() => setSummaryError(null)}
               aria-label="Dismiss error"
-              className="text-rose-300/70 hover:text-white transition-colors cursor-pointer"
+              className="w-8 h-8 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.07] text-[#9AA4B2] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>

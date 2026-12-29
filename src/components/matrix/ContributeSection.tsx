@@ -14,6 +14,7 @@ import {
   AlertCircle,
   Loader2,
   Users,
+  X,
 } from 'lucide-react';
 import { ContributionRecord, UserRecord } from '../../lib/referral-engine';
 import { AppConfig, formatAddress, getExplorerUrl } from '../../lib/solana';
@@ -240,17 +241,23 @@ export const ContributeSection: FC<ContributeSectionProps> = ({ config, user }) 
 
       {/* Submission Modal */}
       {showSubmitModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
+        <div className="aiqx-backdrop-in fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#05070A]/82 backdrop-blur-md">
           <div className="fixed inset-0" onClick={() => !isSubmitting && setShowSubmitModal(false)} />
 
-          <div className="relative w-full max-w-lg bg-[#0D1117] border border-[#232B3B] rounded-2xl shadow-2xl p-6 space-y-4 z-10">
-            <div className="flex items-center justify-between pb-3 border-b border-[#1E2533]">
-              <div className="flex items-center space-x-2">
+          <div className="aiqx-modal-in relative w-full max-w-lg bg-[#0F131A]/98 backdrop-blur-2xl border border-white/[0.09] rounded-3xl shadow-[0_28px_72px_rgba(0,0,0,0.78),inset_0_1px_0_rgba(255,255,255,0.07)] overflow-hidden p-6 space-y-4 z-10">
+            <span aria-hidden="true" className="pointer-events-none absolute inset-x-8 top-0 h-px bg-gradient-to-r from-transparent via-[#F5A623]/45 to-transparent" />
+            <div className="flex items-center justify-between pb-4 border-b border-white/[0.06]">
+              <div className="flex items-center space-x-2.5">
                 <Cpu className="w-5 h-5 text-[#F5A623]" />
                 <h3 className="text-base font-bold text-white">Submit Contribution Proposal</h3>
               </div>
-              <button onClick={() => setShowSubmitModal(false)} className="text-[#8B949E] hover:text-white cursor-pointer">
-                ✕
+              <button
+                type="button"
+                onClick={() => setShowSubmitModal(false)}
+                aria-label="Close modal"
+                className="w-8 h-8 rounded-xl bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.08] text-[#C9D1D9] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
               </button>
             </div>
 

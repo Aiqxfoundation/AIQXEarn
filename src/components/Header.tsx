@@ -406,7 +406,8 @@ export const Header: FC<HeaderProps> = ({
               </button>
 
               {showStats && (
-                <div className="fixed sm:absolute right-4 sm:right-0 left-4 sm:left-auto top-[72px] sm:top-full sm:mt-2 sm:w-[360px] h-[440px] max-h-[82vh] flex flex-col overflow-hidden rounded-2xl bg-[#11161E] border border-[#1E2533] shadow-2xl z-50">
+                <div className="aiqx-popover-in fixed sm:absolute right-4 sm:right-0 left-4 sm:left-auto top-[72px] sm:top-full sm:mt-2.5 sm:w-[360px] h-[440px] max-h-[82vh] flex flex-col overflow-hidden rounded-2xl bg-[#0F131A]/95 backdrop-blur-2xl border border-white/[0.09] shadow-[0_24px_64px_rgba(0,0,0,0.74),inset_0_1px_0_rgba(255,255,255,0.06)] z-50">
+                  <span aria-hidden="true" className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-[#F5A623]/35 to-transparent" />
                   {/* Fixed Header */}
                   <div className="shrink-0 h-[48px] px-4 border-b border-[#1E2533] flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-white">Statistics</span>
@@ -563,8 +564,9 @@ export const Header: FC<HeaderProps> = ({
               </button>
 
               {showPayouts && (
-                <div className="fixed sm:absolute right-4 sm:right-0 left-4 sm:left-auto top-[72px] sm:top-full sm:mt-2 sm:w-80 rounded-2xl bg-[#11161E] border border-[#1E2533] shadow-2xl overflow-hidden z-50">
-                  <div className="px-4 py-3 border-b border-[#1E2533] flex items-center justify-between">
+                <div className="aiqx-popover-in fixed sm:absolute right-4 sm:right-0 left-4 sm:left-auto top-[72px] sm:top-full sm:mt-2.5 sm:w-80 rounded-2xl bg-[#0F131A]/95 backdrop-blur-2xl border border-white/[0.09] shadow-[0_24px_64px_rgba(0,0,0,0.74),inset_0_1px_0_rgba(255,255,255,0.06)] overflow-hidden z-50">
+                  <span aria-hidden="true" className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-[#F5A623]/35 to-transparent" />
+                  <div className="px-4 py-3 border-b border-white/[0.06] flex items-center justify-between">
                     <span className="text-xs font-semibold text-white">Payouts</span>
                     <span className="text-[11px] font-mono tabular-nums text-[#6E7681]">
                       {payoutHistory.length}
@@ -673,7 +675,8 @@ export const Header: FC<HeaderProps> = ({
               </button>
 
               {isMenuOpen && (
-                <div className="absolute right-0 top-full mt-2 w-56 rounded-xl bg-[#11161E] border border-[#1E2533] shadow-2xl overflow-hidden z-50">
+                <div className="aiqx-popover-in absolute right-0 top-full mt-2.5 w-56 rounded-2xl bg-[#0F131A]/95 backdrop-blur-2xl border border-white/[0.09] shadow-[0_24px_64px_rgba(0,0,0,0.74),inset_0_1px_0_rgba(255,255,255,0.06)] overflow-hidden z-50">
+                  <span aria-hidden="true" className="pointer-events-none absolute inset-x-5 top-0 h-px bg-gradient-to-r from-transparent via-[#F5A623]/35 to-transparent" />
                   <nav className="p-1.5 space-y-0.5" aria-label="Menu navigation">
                     {MENU_NAV_ITEMS.map((item) => {
                       const Icon = item.icon;
@@ -757,7 +760,7 @@ export const Header: FC<HeaderProps> = ({
 
         {/* Overlaid Member Lookup Bar (zero layout shift when toggled) */}
         {!isLanding && showSearchBar && (
-          <div className="absolute left-0 right-0 top-full border-b border-[#1E2533] bg-[#11161E]/95 backdrop-blur-md py-2.5 px-4 shadow-2xl z-50">
+          <div className="aiqx-popover-in absolute left-0 right-0 top-full border-b border-white/[0.08] bg-[#0F131A]/95 backdrop-blur-2xl py-2.5 px-4 shadow-[0_20px_56px_rgba(0,0,0,0.68)] z-50">
             <div className="max-w-xl mx-auto flex items-center gap-2">
               <form
                 onSubmit={handlePreviewFormSubmit}

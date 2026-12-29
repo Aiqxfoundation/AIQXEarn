@@ -827,7 +827,7 @@ function AppContent() {
       {/* Join AIQX Network Modal */}
       {isJoinModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
+          className="aiqx-backdrop-in fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#05070A]/80 backdrop-blur-md"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               setIsJoinModalOpen(false);
@@ -838,8 +838,13 @@ function AppContent() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="join-modal-title"
-            className="relative w-full max-w-[440px] bg-[#0F131A] border border-white/[0.08] shadow-[0_28px_72px_rgba(0,0,0,0.72)] rounded-3xl p-5 sm:p-6 max-h-[90vh] overflow-y-auto"
+            className="aiqx-modal-in relative w-full max-w-[440px] bg-[#0F131A]/98 backdrop-blur-2xl border border-white/[0.09] shadow-[0_28px_72px_rgba(0,0,0,0.78),inset_0_1px_0_rgba(255,255,255,0.07)] rounded-3xl overflow-hidden max-h-[90vh] flex flex-col"
           >
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-8 top-0 h-px bg-gradient-to-r from-transparent via-[#F5A623]/45 to-transparent"
+            />
+            <div className="p-5 sm:p-6 overflow-y-auto">
             <div className="flex items-center justify-between pb-4 border-b border-white/[0.06]">
               <h3 id="join-modal-title" className="text-base font-bold tracking-tight text-white">
                 Join Network
@@ -882,6 +887,7 @@ function AppContent() {
                   setActiveTab('dashboard');
                 }}
               />
+            </div>
             </div>
           </div>
         </div>

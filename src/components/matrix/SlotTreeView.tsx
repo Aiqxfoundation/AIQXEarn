@@ -8,6 +8,7 @@ import {
   Loader2,
   ArrowUpRight,
   Lock,
+  AlertCircle,
 } from 'lucide-react';
 import {
   MatrixSlotConfig,
@@ -266,13 +267,19 @@ export const SlotTreeView: FC<SlotTreeViewProps> = ({
       {fetchError && (
         <div
           role="alert"
-          className="max-w-xl mx-auto px-4 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 flex items-center justify-between gap-3 text-xs text-rose-300"
+          className="aiqx-popover-in relative overflow-hidden max-w-xl mx-auto px-4 py-3 rounded-2xl bg-[#0F131A]/95 backdrop-blur-xl border border-rose-500/25 shadow-[0_16px_40px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.05)] flex items-center justify-between gap-3 text-xs"
         >
-          <span>{fetchError}</span>
+          <span aria-hidden="true" className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-rose-400/50 to-transparent" />
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-rose-500/12 border border-rose-500/25 flex items-center justify-center shrink-0">
+              <AlertCircle className="w-4 h-4 text-rose-400" />
+            </span>
+            <span className="text-[#E6EDF3] truncate">{fetchError}</span>
+          </div>
           <button
             type="button"
             onClick={fetchSlotData}
-            className="text-white font-medium hover:underline cursor-pointer shrink-0"
+            className="h-8 px-3.5 rounded-xl bg-[#F5A623] hover:bg-[#E59917] text-[#0B0E11] font-bold transition-colors cursor-pointer shrink-0 active:scale-[0.97]"
           >
             Retry
           </button>

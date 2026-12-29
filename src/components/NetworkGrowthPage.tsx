@@ -10,6 +10,7 @@ import {
   Repeat,
   ChevronDown,
   ArrowLeft,
+  AlertCircle,
 } from 'lucide-react';
 import tiersWave from '../assets/images/aiqx_tiers_wave_1798226207406.jpg';
 import { AppConfig, formatAddress, getExplorerUrl, isLikelySolanaSignature } from '../lib/solana';
@@ -833,13 +834,19 @@ export const NetworkGrowthPage: FC<NetworkGrowthPageProps> = ({
           {error && (
         <div
           role="alert"
-          className="rounded-2xl px-5 py-3 bg-[#1F1417] border border-[#3D2229] flex items-center justify-between text-xs text-rose-300"
+          className="aiqx-popover-in relative overflow-hidden rounded-2xl px-4 py-3 bg-[#0F131A]/95 backdrop-blur-xl border border-rose-500/25 shadow-[0_16px_40px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.05)] flex items-center justify-between gap-3 text-xs"
         >
-          <span className="truncate pr-3">{error}</span>
+          <span aria-hidden="true" className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-rose-400/50 to-transparent" />
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-rose-500/12 border border-rose-500/25 flex items-center justify-center shrink-0">
+              <AlertCircle className="w-4 h-4 text-rose-400" />
+            </span>
+            <span className="text-[#E6EDF3] truncate">{error}</span>
+          </div>
           <button
             type="button"
             onClick={fetchTierDetail}
-            className="px-3 py-1 rounded-lg bg-[#2B1B1F] hover:bg-[#3A2429] font-semibold text-white hover:text-[#F5A623] transition-colors cursor-pointer shrink-0"
+            className="h-8 px-3.5 rounded-xl bg-[#F5A623] hover:bg-[#E59917] text-[#0B0E11] font-bold transition-colors cursor-pointer shrink-0 active:scale-[0.97]"
           >
             Retry
           </button>

@@ -17,6 +17,8 @@ import {
   Check,
   X,
   RotateCcw,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 
 export type ToastVariant = 'error' | 'warning' | 'success' | 'info';
@@ -49,7 +51,7 @@ export interface FriendlyError {
 
 /**
  * Translates raw Solana, wallet-adapter, RPC, HTTP, and runtime errors
- * into clear, human-readable popup messages while keeping raw text optional for support.
+ * into clear, human-readable popup messages while keeping raw text optional for inspection/copy.
  */
 export function formatFriendlyError(
   error: unknown,
@@ -76,6 +78,16 @@ export function formatFriendlyError(
   }
 
   if (
+    lower.includes('unlock') &&
+    (lower.includes('first') || lower.includes('previous') || lower.includes('before'))
+  ) {
+    return {
+      title: 'Previous Tier Required',
+      message: raw,
+    };
+  }
+
+  if (
     lower.includes('user rejected') ||
     lower.includes('rejected the request') ||
     lower.includes('declined') ||
@@ -92,7 +104,7 @@ export function formatFriendlyError(
   if (lower.includes('walletnotreadyerror') || lower.includes('not detected')) {
     return {
       title: 'Wallet Not Found',
-      message: raw || 'Please install a supported wallet extension and try again.',
+      message: raw || 'Install a supported Solana wallet and try again.',
     };
   }
 
@@ -100,7 +112,7 @@ export function formatFriendlyError(
     return {
       title: 'Local Access Blocked',
       message:
-        'Your browser blocked local access required by the wallet adapter. Allow it in browser settings or open this app inside your wallet browser.',
+        'Your browser blocked local access required by the wallet adapter. Allow it in browser settings or open inside your wallet browser.',
     };
   }
 
@@ -136,7 +148,7 @@ export function formatFriendlyError(
   if (lower.includes('429') || lower.includes('rate limit') || lower.includes('too many requests')) {
     return {
       title: 'Network Busy',
-      message: 'Too many requests right now. Please wait a few seconds and try again.',
+      message: 'Too many requests right now. Wait a few seconds and retry.',
       detail: raw,
     };
   }
@@ -154,15 +166,20 @@ export function formatFriendlyError(
   ) {
     return {
       title: 'Connection Issue',
-      message: 'Unable to reach the server or network right now. Check your connection and retry.',
+      message: 'Unable to reach the server right now. Check your connection and retry.',
       detail: raw,
     };
   }
 
-  if (lower.includes('invalid public key') || lower.includes('invalid address') || lower.includes('invalid sponsor')) {
+  if (
+    lower.includes('invalid public key') ||
+    lower.includes('invalid address') ||
+    lower.includes('invalid sponsor')
+  ) {
     return {
       title: 'Invalid Address',
-      message: raw.length <= 120 ? raw : 'Please check the member ID or wallet address and try again.',
+      message:
+        raw.length <= 120 ? raw : 'Check the member ID or wallet address and try again.',
     };
   }
 
@@ -176,7 +193,8 @@ export function formatFriendlyError(
   if (lower.includes('already processed') || lower.includes('already registered')) {
     return {
       title: 'Already Completed',
-      message: raw.length <= 140 ? raw : 'This wallet or transaction has already been processed.',
+      message:
+        raw.length <= 140 ? raw : 'This wallet or transaction has already been processed.',
     };
   }
 
@@ -188,7 +206,6 @@ export function formatFriendlyError(
     };
   }
 
-  // Keep clean short server errors as-is; tuck verbose technical strings into copyable details
   if (raw.length > 160) {
     return {
       title: 'Action Failed',
@@ -225,13 +242,14 @@ const ToastContext = createContext<ToastContextValue>({
 
 export const useToast = () => useContext(ToastContext);
 
-const MAX_TOASTS = 4;
+const MAX_TOASTS = 3;
 const DEDUPE_WINDOW_MS = 2500;
+const EXIT_ANIMATION_MS = 180;
 
 const DEFAULT_DURATIONS: Record<ToastVariant, number> = {
   error: 9000,
-  warning: 7000,
-  success: 4500,
+  warning: 6500,
+  success: 4200,
   info: 5000,
 };
 
@@ -239,59 +257,102 @@ const VARIANT_STYLES: Record<
   ToastVariant,
   {
     border: string;
-    rail: string;
+    topGlow: string;
+    surfaceTint: string;
+    iconBg: string;
     iconColor: string;
+    progressBar: string;
     titleColor: string;
+    retryClass: string;
     Icon: typeof AlertCircle;
   }
 > = {
   error: {
-    border: 'border-rose-500/35',
-    rail: 'bg-rose-500',
+    border: 'border-rose-500/25',
+    topGlow: 'via-rose-400/55',
+    surfaceTint: 'from-rose-500/[0.08] via-transparent to-transparent',
+    iconBg: 'bg-rose-500/12 border-rose-500/25',
     iconColor: 'text-rose-400',
-    titleColor: 'text-rose-100',
+    progressBar: 'bg-rose-400/70',
+    titleColor: 'text-white',
+    retryClass:
+      'bg-[#F5A623] hover:bg-[#E59917] text-[#0B0E11] shadow-[0_2px_10px_rgba(245,166,35,0.25)]',
     Icon: AlertCircle,
   },
   warning: {
-    border: 'border-[#F5A623]/40',
-    rail: 'bg-[#F5A623]',
+    border: 'border-[#F5A623]/30',
+    topGlow: 'via-[#F5A623]/65',
+    surfaceTint: 'from-[#F5A623]/[0.08] via-transparent to-transparent',
+    iconBg: 'bg-[#F5A623]/12 border-[#F5A623]/25',
     iconColor: 'text-[#F5A623]',
+    progressBar: 'bg-[#F5A623]/80',
     titleColor: 'text-white',
+    retryClass:
+      'bg-[#F5A623] hover:bg-[#E59917] text-[#0B0E11] shadow-[0_2px_10px_rgba(245,166,35,0.25)]',
     Icon: AlertTriangle,
   },
   success: {
-    border: 'border-emerald-500/35',
-    rail: 'bg-emerald-500',
+    border: 'border-emerald-500/25',
+    topGlow: 'via-emerald-400/55',
+    surfaceTint: 'from-emerald-500/[0.07] via-transparent to-transparent',
+    iconBg: 'bg-emerald-500/12 border-emerald-500/25',
     iconColor: 'text-emerald-400',
+    progressBar: 'bg-emerald-400/75',
     titleColor: 'text-white',
+    retryClass:
+      'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/25',
     Icon: CheckCircle2,
   },
   info: {
-    border: 'border-sky-500/35',
-    rail: 'bg-sky-400',
+    border: 'border-white/[0.12]',
+    topGlow: 'via-sky-400/45',
+    surfaceTint: 'from-sky-400/[0.06] via-transparent to-transparent',
+    iconBg: 'bg-sky-500/12 border-sky-400/25',
     iconColor: 'text-sky-400',
+    progressBar: 'bg-sky-400/70',
     titleColor: 'text-white',
+    retryClass:
+      'bg-[#1B2330] hover:bg-[#242F40] text-white border border-white/[0.1]',
     Icon: Info,
   },
 };
 
-const ToastCard: FC<{ item: ToastItem; onDismiss: (id: string) => void }> = ({
-  item,
-  onDismiss,
-}) => {
+const ToastCard: FC<{
+  item: ToastItem;
+  onDismiss: (id: string) => void;
+}> = ({ item, onDismiss }) => {
   const [paused, setPaused] = useState(false);
+  const [isExiting, setIsExiting] = useState(false);
+  const [showDetail, setShowDetail] = useState(false);
   const [copied, setCopied] = useState(false);
   const remainingRef = useRef<number>(item.durationMs);
   const startedAtRef = useRef<number>(Date.now());
   const timerRef = useRef<number | null>(null);
+  const exitTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const requestDismiss = useCallback(() => {
+    if (isExiting) return;
+    setIsExiting(true);
+    exitTimerRef.current = window.setTimeout(() => {
+      onDismiss(item.id);
+    }, EXIT_ANIMATION_MS);
+  }, [isExiting, item.id, onDismiss]);
 
   useEffect(() => {
-    if (item.durationMs <= 0 || paused) {
+    return () => {
+      if (exitTimerRef.current !== null) window.clearTimeout(exitTimerRef.current);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (item.durationMs <= 0 || paused || showDetail || isExiting) {
       return;
     }
     startedAtRef.current = Date.now();
     timerRef.current = window.setTimeout(() => {
-      onDismiss(item.id);
+      requestDismiss();
     }, remainingRef.current);
 
     return () => {
@@ -299,15 +360,19 @@ const ToastCard: FC<{ item: ToastItem; onDismiss: (id: string) => void }> = ({
         window.clearTimeout(timerRef.current);
         timerRef.current = null;
       }
-      remainingRef.current = Math.max(0, remainingRef.current - (Date.now() - startedAtRef.current));
+      remainingRef.current = Math.max(
+        0,
+        remainingRef.current - (Date.now() - startedAtRef.current)
+      );
     };
-  }, [item.id, item.durationMs, paused, onDismiss]);
+  }, [item.durationMs, paused, showDetail, isExiting, requestDismiss]);
 
   const handleCopyDetail = async () => {
     try {
       await navigator.clipboard.writeText(item.detail || `${item.title}: ${item.message}`);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1600);
     } catch {
       // Ignore clipboard failures cleanly
     }
@@ -315,6 +380,7 @@ const ToastCard: FC<{ item: ToastItem; onDismiss: (id: string) => void }> = ({
 
   const style = VARIANT_STYLES[item.variant];
   const Icon = style.Icon;
+  const shouldPauseBar = paused || showDetail || isExiting;
 
   return (
     <div
@@ -322,33 +388,65 @@ const ToastCard: FC<{ item: ToastItem; onDismiss: (id: string) => void }> = ({
       aria-live={item.variant === 'error' ? 'assertive' : 'polite'}
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
-      className={`pointer-events-auto relative overflow-hidden rounded-xl bg-[#11161E]/95 backdrop-blur-md border ${style.border} shadow-[0_16px_40px_rgba(0,0,0,0.65)] transition-all duration-200`}
+      className={`pointer-events-auto relative overflow-hidden rounded-2xl bg-[#0F131A]/95 backdrop-blur-2xl border ${style.border} shadow-[0_24px_64px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.06)] ${
+        isExiting ? 'aiqx-popup-out' : 'aiqx-popup-in'
+      }`}
     >
-      {/* Left semantic rail */}
-      <span aria-hidden="true" className={`absolute left-0 top-0 bottom-0 w-[3px] ${style.rail}`} />
+      {/* Subtle top edge specular shimmer */}
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent ${style.topGlow} to-transparent`}
+      />
+      {/* Subtle semantic ambient wash */}
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-0 bg-gradient-to-b ${style.surfaceTint}`}
+      />
 
-      <div className="pl-4 pr-3 py-3 flex items-start gap-3">
-        <Icon className={`w-4 h-4 mt-0.5 shrink-0 ${style.iconColor}`} aria-hidden="true" />
+      <div className="relative p-4 flex items-start gap-3.5">
+        <div
+          className={`w-9 h-9 rounded-xl border ${style.iconBg} flex items-center justify-center shrink-0 mt-0.5`}
+          aria-hidden="true"
+        >
+          <Icon className={`w-[18px] h-[18px] ${style.iconColor}`} />
+        </div>
 
-        <div className="flex-1 min-w-0 space-y-1">
-          <div className={`text-xs font-semibold leading-snug ${style.titleColor}`}>
-            {item.title}
+        <div className="flex-1 min-w-0">
+          <div className="flex items-start justify-between gap-2">
+            <h4 className={`text-[13px] font-bold tracking-tight leading-snug ${style.titleColor}`}>
+              {item.title}
+            </h4>
+            <button
+              type="button"
+              onClick={requestDismiss}
+              aria-label="Dismiss notification"
+              className="w-7 h-7 -mr-1.5 -mt-1 rounded-lg text-[#7D8590] hover:text-white hover:bg-white/[0.06] inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/60"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
-          <p className="text-[11px] text-[#B0BAC9] leading-relaxed break-words">
+
+          <p className="mt-1 text-xs text-[#A8B3C2] leading-relaxed break-words">
             {item.message}
           </p>
 
+          {item.detail && showDetail && (
+            <div className="mt-2.5 rounded-xl bg-[#090C10]/90 border border-white/[0.07] p-2.5 font-mono text-[10.5px] text-[#8B949E] leading-relaxed break-all max-h-24 overflow-y-auto select-all">
+              {item.detail}
+            </div>
+          )}
+
           {(item.onRetry || item.detail) && (
-            <div className="pt-1 flex flex-wrap items-center gap-3">
+            <div className="mt-3 flex flex-wrap items-center gap-2">
               {item.onRetry && (
                 <button
                   type="button"
                   onClick={() => {
                     const cb = item.onRetry;
-                    onDismiss(item.id);
+                    requestDismiss();
                     cb?.();
                   }}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#F5A623] hover:text-amber-300 transition-colors cursor-pointer"
+                  className={`h-7 px-3 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]/70 ${style.retryClass}`}
                 >
                   <RotateCcw className="w-3 h-3" />
                   <span>{item.retryLabel || 'Retry'}</span>
@@ -356,37 +454,59 @@ const ToastCard: FC<{ item: ToastItem; onDismiss: (id: string) => void }> = ({
               )}
 
               {item.detail && (
-                <button
-                  type="button"
-                  onClick={handleCopyDetail}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#7D8590] hover:text-white transition-colors cursor-pointer"
-                >
-                  {copied ? (
-                    <>
-                      <Check className="w-3 h-3 text-emerald-400" />
-                      <span className="text-emerald-400">Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3" />
-                      <span>Copy details</span>
-                    </>
-                  )}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowDetail((prev) => !prev)}
+                    className="h-7 px-2.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.07] inline-flex items-center gap-1 text-[11px] font-medium text-[#A8B3C2] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <span>{showDetail ? 'Hide details' : 'Details'}</span>
+                    {showDetail ? (
+                      <ChevronUp className="w-3 h-3" />
+                    ) : (
+                      <ChevronDown className="w-3 h-3" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleCopyDetail}
+                    className="h-7 px-2.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.07] inline-flex items-center gap-1 text-[11px] font-medium text-[#A8B3C2] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {copied ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-400" />
+                        <span className="text-emerald-400">Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </button>
+                </>
               )}
             </div>
           )}
         </div>
-
-        <button
-          type="button"
-          onClick={() => onDismiss(item.id)}
-          aria-label="Dismiss notification"
-          className="p-1 -mr-1 -mt-0.5 rounded-lg text-[#6E7681] hover:text-white hover:bg-[#1C2331] transition-colors cursor-pointer shrink-0"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
       </div>
+
+      {/* Auto-dismiss hairline countdown */}
+      {item.durationMs > 0 && (
+        <div
+          aria-hidden="true"
+          className="relative h-[2px] w-full bg-white/[0.04] overflow-hidden"
+        >
+          <div
+            className={`h-full w-full aiqx-progress-bar ${style.progressBar}`}
+            style={{
+              animationDuration: `${item.durationMs}ms`,
+              animationPlayState: shouldPauseBar ? 'paused' : 'running',
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 };
@@ -440,7 +560,6 @@ export const ToastProvider: FC<{ children: ReactNode }> = ({ children }) => {
       }
       recentKeysRef.current.set(dedupeKey, now);
 
-      // Keep dedupe cache small
       if (recentKeysRef.current.size > 40) {
         for (const [k, ts] of recentKeysRef.current.entries()) {
           if (now - ts > DEDUPE_WINDOW_MS * 4) {
@@ -462,7 +581,7 @@ export const ToastProvider: FC<{ children: ReactNode }> = ({ children }) => {
         createdAt: now,
       };
 
-      setToasts((prev) => [...prev.slice(-(MAX_TOASTS - 1)), item]);
+      setToasts((prev) => [item, ...prev.slice(0, MAX_TOASTS - 1)]);
       return id;
     },
     []
@@ -544,15 +663,27 @@ export const ToastProvider: FC<{ children: ReactNode }> = ({ children }) => {
     >
       {children}
 
-      {/* Floating Popup Stack */}
+      {/* Top Floating Popup Stack — above header, dialogs, and wallet modal */}
       {toasts.length > 0 && (
         <div
           aria-label="Notifications"
-          className="fixed bottom-4 inset-x-4 sm:inset-x-auto sm:bottom-5 sm:right-5 sm:w-[360px] z-[90] flex flex-col gap-2.5 pointer-events-none"
+          className="fixed top-4 sm:top-5 left-1/2 -translate-x-1/2 w-[calc(100%-24px)] max-w-[420px] z-[120] flex flex-col gap-2.5 pointer-events-none"
         >
           {toasts.map((item) => (
             <ToastCard key={item.id} item={item} onDismiss={dismissToast} />
           ))}
+
+          {toasts.length >= 2 && (
+            <div className="flex justify-center pointer-events-none">
+              <button
+                type="button"
+                onClick={clearAll}
+                className="pointer-events-auto px-3 py-1 rounded-full bg-[#0F131A]/90 hover:bg-[#171D27] backdrop-blur-xl border border-white/[0.08] text-[11px] font-medium text-[#9AA4B2] hover:text-white shadow-lg transition-colors cursor-pointer"
+              >
+                Clear all ({toasts.length})
+              </button>
+            </div>
+          )}
         </div>
       )}
     </ToastContext.Provider>

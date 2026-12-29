@@ -17,6 +17,7 @@ import {
   Users,
   Eye,
   Filter,
+  X,
 } from 'lucide-react';
 import {
   MATRIX_LEVELS_CONFIG,
@@ -348,13 +349,14 @@ export const MatrixXSection: FC<MatrixXSectionProps> = ({
 
       {/* Level Upgrade Execution Modal */}
       {selectedLevel && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm animate-fadeIn">
+        <div className="aiqx-backdrop-in fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#05070A]/82 backdrop-blur-md">
           <div className="fixed inset-0" onClick={() => !isUpgrading && setSelectedLevel(null)} />
 
-          <div className="relative w-full max-w-lg bg-[#0D1117] border border-[#232B3B] rounded-2xl shadow-2xl overflow-hidden p-6 space-y-5 z-10">
-            <div className="flex items-center justify-between pb-3 border-b border-[#1E2533]">
+          <div className="aiqx-modal-in relative w-full max-w-lg bg-[#0F131A]/98 backdrop-blur-2xl border border-white/[0.09] rounded-3xl shadow-[0_28px_72px_rgba(0,0,0,0.78),inset_0_1px_0_rgba(255,255,255,0.07)] overflow-hidden p-6 space-y-5 z-10">
+            <span aria-hidden="true" className="pointer-events-none absolute inset-x-8 top-0 h-px bg-gradient-to-r from-transparent via-[#F5A623]/45 to-transparent" />
+            <div className="flex items-center justify-between pb-4 border-b border-white/[0.06]">
               <div className="flex items-center space-x-2.5">
-                <div className="w-10 h-10 rounded-xl bg-[#F5A623]/15 border border-[#F5A623]/30 flex items-center justify-center text-[#F5A623] font-mono font-black text-base shadow-[0_0_12px_rgba(245,166,35,0.25)]">
+                <div className="w-10 h-10 rounded-xl bg-[#F5A623]/12 border border-[#F5A623]/25 flex items-center justify-center text-[#F5A623] font-mono font-bold text-sm">
                   L{selectedLevel.level}
                 </div>
                 <div>
@@ -362,16 +364,18 @@ export const MatrixXSection: FC<MatrixXSectionProps> = ({
                     Activate Matrix Level {selectedLevel.level}
                   </h3>
                   <p className="text-xs text-[#8B949E]">
-                    Doubling Capacity: {selectedLevel.slots.toLocaleString()} Spots | Atomic SPL Settlement
+                    Doubling Capacity: {selectedLevel.slots.toLocaleString()} Spots · Atomic SPL Settlement
                   </p>
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setSelectedLevel(null)}
                 disabled={isUpgrading}
-                className="text-[#8B949E] hover:text-white cursor-pointer"
+                aria-label="Close modal"
+                className="w-8 h-8 rounded-xl bg-[#171D27] hover:bg-[#222B3B] border border-white/[0.08] text-[#C9D1D9] hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 
