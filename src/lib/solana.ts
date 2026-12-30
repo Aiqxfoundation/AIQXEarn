@@ -246,37 +246,42 @@ export async function confirmTransactionHttp(params: {
   const deadline = Date.now() + timeoutMs;
 
   while (Date.now() < deadline) {
-    const statusResp = await connection.getSignatureStatuses([signature], {
-      searchTransactionHistory: false,
-    });
-    const status = statusResp.value[0];
-
-    if (status) {
-      if (status.err) {
-        throw new Error(`Transaction failed on-chain: ${JSON.stringify(status.err)}`);
-      }
-      if (
-        status.confirmationStatus === 'confirmed' ||
-        status.confirmationStatus === 'finalized'
-      ) {
-        return;
-      }
-    }
-
-    const currentBlockHeight = Number(await connection.getBlockHeight('confirmed'));
-    if (currentBlockHeight > lastValidBlockHeight) {
-      // One final check against history before declaring expiry
-      const finalCheck = await connection.getSignatureStatuses([signature], {
-        searchTransactionHistory: true,
+    try {
+      const statusResp = await connection.getSignatureStatuses([signature], {
+        searchTransactionHistory: false,
       });
-      const finalStatus = finalCheck.value[0];
-      if (finalStatus && !finalStatus.err && (finalStatus.confirmationStatus === 'confirmed' || finalStatus.confirmationStatus === 'finalized')) {
-        return;
+      const status = statusResp.value[0];
+
+      if (status) {
+        if (status.err) {
+          throw new Error(`Transaction failed on-chain: ${JSON.stringify(status.err)}`);
+        }
+        if (
+          status.confirmationStatus === 'confirmed' ||
+          status.confirmationStatus === 'finalized'
+        ) {
+          return;
+        }
       }
-      if (finalStatus?.err) {
-        throw new Error(`Transaction failed on-chain: ${JSON.stringify(finalStatus.err)}`);
+
+      const currentBlockHeight = Number(await connection.getBlockHeight('confirmed'));
+      if (currentBlockHeight > lastValidBlockHeight) {
+        // One final check against history before declaring expiry
+        const finalCheck = await connection.getSignatureStatuses([signature], {
+          searchTransactionHistory: true,
+        });
+        const finalStatus = finalCheck.value[0];
+        if (finalStatus && !finalStatus.err && (finalStatus.confirmationStatus === 'confirmed' || finalStatus.confirmationStatus === 'finalized')) {
+          return;
+        }
+        if (finalStatus?.err) {
+          throw new Error(`Transaction failed on-chain: ${JSON.stringify(finalStatus.err)}`);
+        }
+        throw new Error('Transaction blockhash expired before confirmation. Check your wallet before retrying.');
       }
-      throw new Error('Transaction blockhash expired before confirmation. Check your wallet before retrying.');
+    } catch (error) {
+      // The transaction is already sent: an RPC hiccup here must not report it as failed.
+      if (error instanceof Error && /^Transaction (failed|blockhash)/.test(error.message)) throw error;
     }
 
     await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));

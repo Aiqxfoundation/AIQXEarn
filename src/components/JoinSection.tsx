@@ -18,6 +18,7 @@ import {
   confirmTransactionHttp,
   OFFICIAL_TREASURY_WALLET,
 } from '../lib/solana';
+import { sendAndWatch } from '../lib/send';
 import { ReferralDistribution, isValidSolanaAddress } from '../lib/referral-engine';
 import { useToast, formatFriendlyError } from './AppToastProvider';
 
@@ -177,9 +178,16 @@ export const JoinSection: FC<JoinSectionProps> = ({
       });
 
       setStatusStep('Confirm in wallet...');
-      const signature = await sendTransaction(prepared.transaction, connection, {
-        skipPreflight: false,
-        preflightCommitment: 'confirmed',
+      const signature = await sendAndWatch({
+        send: () =>
+          sendTransaction(prepared.transaction, connection, {
+            skipPreflight: false,
+            preflightCommitment: 'confirmed',
+          }),
+        connection,
+        wallet: publicKey,
+        mint: config.tokenMint,
+        direction: 'out',
       });
 
       setStatusStep('Finalizing...');

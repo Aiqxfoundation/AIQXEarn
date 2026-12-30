@@ -29,6 +29,7 @@ export const ALLOWED_RPC_METHODS = new Set<string>([
   'getAccountInfo',
   'getMultipleAccounts',
   'getSignatureStatuses',
+  'getSignaturesForAddress',
   'getTransaction',
   'getParsedTransaction',
   'sendTransaction',

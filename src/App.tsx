@@ -23,6 +23,7 @@ import {
   prepareAtomicLevelUpgradeTransaction,
   confirmTransactionHttp,
 } from './lib/solana';
+import { sendAndWatch } from './lib/send';
 import { getGrowthTier, getMissingPrerequisiteTier } from './lib/tiers';
 import { dedupedFetchJson, isWithinCooldown } from './lib/fetchGuard';
 import {
@@ -106,9 +107,9 @@ function AppContent() {
   }, [notice, clearNotice, showWarning]);
 
   const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
-  const [activeTab, setActiveTabState] = useState<NavigationTab>('landing');
+  const [activeTab, setActiveTabState] = useState<NavigationTab>(tabFromHash);
   const [visitedTabs, setVisitedTabs] = useState<Set<NavigationTab>>(
-    () => new Set<NavigationTab>(['landing'])
+    () => new Set<NavigationTab>(['landing', tabFromHash()])
   );
   const setActiveTab = useCallback((tab: NavigationTab) => {
     setVisitedTabs((prev) => {
@@ -118,6 +119,9 @@ function AppContent() {
       return next;
     });
     setActiveTabState(tab);
+    // Remember the page in the URL so a reload stays on it
+    const hash = tab === 'landing' ? '' : `#${tab}`;
+    window.history.replaceState(null, '', window.location.pathname + window.location.search + hash);
     if (tab === 'terminal' && typeof window !== 'undefined') {
       window.requestAnimationFrame(() => {
         window.dispatchEvent(new Event('resize'));
@@ -572,9 +576,16 @@ function AppContent() {
         decimals: config.decimals,
       });
 
-      const signature = await sendTransaction(prepared.transaction, connection, {
-        skipPreflight: false,
-        preflightCommitment: 'confirmed',
+      const signature = await sendAndWatch({
+        send: () =>
+          sendTransaction(prepared.transaction, connection, {
+            skipPreflight: false,
+            preflightCommitment: 'confirmed',
+          }),
+        connection,
+        wallet: publicKey,
+        mint: config.tokenMint,
+        direction: 'out',
       });
       await confirmTransactionHttp({
         connection,
@@ -919,6 +930,15 @@ function AppContent() {
       </footer>
     </div>
   );
+}
+
+const NAVIGATION_TABS: NavigationTab[] = [
+  'landing', 'dashboard', 'tiers', 'team-picture', 'terminal', 'docs', 'token-info', 'terms',
+];
+
+function tabFromHash(): NavigationTab {
+  const tab = window.location.hash.slice(1) as NavigationTab;
+  return NAVIGATION_TABS.includes(tab) ? tab : 'landing';
 }
 
 export default function App() {
