@@ -30,6 +30,7 @@ import {
   prepareAtomicSlotRecycleTransaction,
   confirmTransactionHttp,
 } from '../../lib/solana';
+import { sendAndWatch } from '../../lib/send';
 
 interface AiqxSlotModalProps {
   levelConfig: MatrixLevelConfig;
@@ -149,9 +150,16 @@ export const AiqxSlotModal: FC<AiqxSlotModalProps> = ({
         distribution: previewData.distribution,
       });
 
-      const signature = await sendTransaction(prepared.transaction, connection, {
-        skipPreflight: false,
-        preflightCommitment: 'confirmed',
+      const signature = await sendAndWatch({
+        send: () =>
+          sendTransaction(prepared.transaction, connection, {
+            skipPreflight: false,
+            preflightCommitment: 'confirmed',
+          }),
+        connection,
+        wallet: publicKey,
+        mint: OFFICIAL_AIQX_MINT,
+        direction: 'out',
       });
       await confirmTransactionHttp({
         connection,

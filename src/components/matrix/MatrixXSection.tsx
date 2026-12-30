@@ -30,6 +30,7 @@ import {
   confirmTransactionHttp,
   getExplorerUrl,
 } from '../../lib/solana';
+import { sendAndWatch } from '../../lib/send';
 import { AiqxSlotCard, SlotCardData } from './AiqxSlotCard';
 import { AiqxSlotModal } from './AiqxSlotModal';
 
@@ -138,9 +139,16 @@ export const MatrixXSection: FC<MatrixXSectionProps> = ({
         decimals: config.decimals,
       });
 
-      const txSig = await sendTransaction(prepared.transaction, connection, {
-        skipPreflight: false,
-        preflightCommitment: 'confirmed',
+      const txSig = await sendAndWatch({
+        send: () =>
+          sendTransaction(prepared.transaction, connection, {
+            skipPreflight: false,
+            preflightCommitment: 'confirmed',
+          }),
+        connection,
+        wallet: publicKey,
+        mint: config.tokenMint,
+        direction: 'out',
       });
       await confirmTransactionHttp({
         connection,

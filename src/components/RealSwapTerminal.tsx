@@ -21,7 +21,8 @@ import {
   toBaseUnits,
   waitForSignature,
 } from '../lib/swap';
-import { getExplorerUrl } from '../lib/solana';
+import { sendAndWatch } from '../lib/send';
+import { OFFICIAL_AIQX_MINT, getExplorerUrl } from '../lib/solana';
 import { useToast } from './AppToastProvider';
 
 interface RealSwapTerminalProps {
@@ -198,8 +199,12 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
         await assertSimulates(connection, tx);
 
         setStage('signing');
-        sent = await sendTransaction(tx, connection, {
-          preflightCommitment: 'confirmed',
+        sent = await sendAndWatch({
+          send: () => sendTransaction(tx, connection, { preflightCommitment: 'confirmed' }),
+          connection,
+          wallet: publicKey,
+          mint: OFFICIAL_AIQX_MINT,
+          direction: mode === 'buy' ? 'in' : 'out',
         });
 
         setStage('confirming');
@@ -229,7 +234,7 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
       setStage('idle');
       setImpactAccepted(null);
       setQuoteTick((t) => t + 1);
-      if (sent) onRefreshBalances?.();
+      onRefreshBalances?.();
     }
   }, [connected, publicKey, quote, mode, parsedInput, solBalance, aiqxBalance, needsImpactConfirm, quoteKey, impact, connection, sendTransaction, setVisible, showWarning, showError, showSuccess, onRefreshBalances]);
 
