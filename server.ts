@@ -36,6 +36,7 @@ import {
   callRpcMethod,
   invalidateWalletBalanceCache,
 } from './src/server/rpc';
+import { SwapError, getSwapQuote, buildSwapTransactions } from './src/server/swap';
 import {
   OWNER_ROOT_ID,
   ALL_OWNER_LEVELS,
@@ -174,6 +175,53 @@ app.post('/api/rpc', async (req: Request, res: Response) => {
       id: null,
       error: { code: -32603, message: 'Solana RPC proxy temporarily unavailable.' },
     });
+  }
+});
+
+// API: In-site AIQX / SOL trading (quote + unsigned transaction; the wallet signs)
+function swapRateLimited(req: Request, res: Response): boolean {
+  const clientIp =
+    (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() ||
+    req.socket.remoteAddress ||
+    'unknown';
+  const limit = checkRpcRateLimit(`swap:${clientIp}`, 1);
+  if (limit.allowed) return false;
+  res.setHeader('Retry-After', String(limit.retryAfterSec));
+  res.status(429).json({ success: false, error: `Too many requests. Retry in ${limit.retryAfterSec}s.` });
+  return true;
+}
+
+function sendSwapError(res: Response, err: unknown) {
+  if (err instanceof SwapError) {
+    return res.status(err.status).json({ success: false, error: err.message });
+  }
+  console.error('[API /swap] Error:', err);
+  return res.status(500).json({ success: false, error: 'Trading is temporarily unavailable.' });
+}
+
+app.get('/api/swap/quote', async (req: Request, res: Response) => {
+  if (swapRateLimited(req, res)) return;
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const quote = await getSwapQuote(TOKEN_MINT, req.query.side, req.query.amount, req.query.slippageBps);
+    return res.json({ success: true, quote });
+  } catch (err) {
+    return sendSwapError(res, err);
+  }
+});
+
+app.post('/api/swap/build', async (req: Request, res: Response) => {
+  if (swapRateLimited(req, res)) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const wallet = String(req.body?.wallet || '').trim();
+  if (!isValidSolanaAddress(wallet)) {
+    return res.status(400).json({ success: false, error: 'Valid Solana wallet address required.' });
+  }
+  try {
+    const transactions = await buildSwapTransactions(TOKEN_MINT, wallet, req.body?.quote);
+    return res.json({ success: true, transactions });
+  } catch (err) {
+    return sendSwapError(res, err);
   }
 });
 

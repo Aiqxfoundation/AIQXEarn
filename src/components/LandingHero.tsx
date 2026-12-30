@@ -5,7 +5,6 @@ import { ArrowRight, ArrowUpRight, Check, Copy } from 'lucide-react';
 import {
   AppConfig,
   DEXSCREENER_URL,
-  RAYDIUM_SWAP_BUY_URL,
   formatAddress,
   getExplorerUrl,
 } from '../lib/solana';
@@ -1800,6 +1799,7 @@ const PillarGlyph: FC<{ kind: 'direct' | 'identity' | 'open' | 'future' }> = mem
 export const LandingHero: FC<LandingHeroProps> = memo(({
   config,
   onExploreClick,
+  onDexClick,
   onDashboardClick,
   isActive = true,
 }) => {
@@ -1967,14 +1967,13 @@ export const LandingHero: FC<LandingHeroProps> = memo(({
             </div>
 
             <div className="flex flex-wrap items-center gap-6 text-[#8B949E] shrink-0">
-              <a
-                href={RAYDIUM_SWAP_BUY_URL}
-                target="_blank"
-                rel="noreferrer"
-                className="hover:text-white transition-colors whitespace-nowrap"
+              <button
+                type="button"
+                onClick={onDexClick}
+                className="hover:text-white transition-colors whitespace-nowrap cursor-pointer"
               >
-                Raydium
-              </a>
+                Trade
+              </button>
               <a
                 href={DEXSCREENER_URL}
                 target="_blank"
