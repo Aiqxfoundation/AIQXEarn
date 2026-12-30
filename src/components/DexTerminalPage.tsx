@@ -91,7 +91,7 @@ export const DexTerminalPage: FC<DexTerminalPageProps> = ({
       </div>
 
       {/* Main Trading Workspace: Chart + Swap Ticket (strict fixed desktop height) */}
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-5 items-stretch min-w-0 lg:h-[540px]">
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-5 items-stretch min-w-0 lg:min-h-[540px]">
         <RealCandlestickChart
           poolMetrics={poolMetrics}
           onRefreshPool={onRefreshPool}

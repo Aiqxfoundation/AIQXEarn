@@ -1,5 +1,5 @@
-import React, { FC, useState, useMemo } from 'react';
-import { useWallet } from '@solana/wallet-adapter-react';
+import React, { FC, useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { useConnection, useWallet } from '@solana/wallet-adapter-react';
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import {
   ArrowDownUp,
@@ -9,11 +9,19 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { SolanaLogo } from './SolanaLogo';
+import { PoolMetrics } from '../lib/marketData';
 import {
-  PoolMetrics,
-  calculateSwapQuote,
-  OFFICIAL_AIQX_MINT,
-} from '../lib/marketData';
+  AIQX_DECIMALS,
+  SOL_DECIMALS,
+  SwapQuote,
+  assertSimulates,
+  buildSwapTransactions,
+  fetchSwapQuote,
+  floorTo,
+  toBaseUnits,
+  waitForSignature,
+} from '../lib/swap';
+import { getExplorerUrl } from '../lib/solana';
 import { useToast } from './AppToastProvider';
 
 interface RealSwapTerminalProps {
@@ -29,35 +37,73 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
   aiqxBalance,
   onRefreshBalances,
 }) => {
-  const { connected } = useWallet();
+  const { connected, publicKey, sendTransaction } = useWallet();
+  const { connection } = useConnection();
   const { setVisible } = useWalletModal();
-  const { showError, showWarning } = useToast();
+  const { showError, showWarning, showSuccess } = useToast();
 
   const [mode, setMode] = useState<'buy' | 'sell'>('buy');
-  const [inputAmount, setInputAmount] = useState<string>('0.5');
+  const [inputAmount, setInputAmount] = useState<string>('0.05');
   const [slippage, setSlippage] = useState<number>(1.0);
   const [customSlippage, setCustomSlippage] = useState<string>('');
   const [showSettings, setShowSettings] = useState<boolean>(false);
   const [invertRate, setInvertRate] = useState<boolean>(false);
-  const [isRouting, setIsRouting] = useState<boolean>(false);
+  const [stage, setStage] = useState<'idle' | 'preparing' | 'signing' | 'confirming'>('idle');
   const [swapError, setSwapError] = useState<string | null>(null);
+  const [lastTrade, setLastTrade] = useState<{ signature: string; status: string } | null>(null);
+  const [liveQuote, setLiveQuote] = useState<SwapQuote | null>(null);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
+  const [quoteTick, setQuoteTick] = useState(0);
+  const [impactAccepted, setImpactAccepted] = useState<string | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const busyRef = useRef(false);
 
   const parsedInput = parseFloat(inputAmount) || 0;
+  const rawInput = toBaseUnits(inputAmount, mode === 'buy' ? SOL_DECIMALS : AIQX_DECIMALS);
+  const slippageBps = Math.round(slippage * 100);
+  const quoteKey = `${mode}:${rawInput}:${slippageBps}`;
   const hasRealRate = poolMetrics.loaded && poolMetrics.aiqxPerSol > 0;
   const aiqxPerSol = hasRealRate ? poolMetrics.aiqxPerSol : 0;
   const solPerAiqx = hasRealRate ? 1 / aiqxPerSol : 0;
 
-  const quote = useMemo(() => {
-    return calculateSwapQuote({
-      amountIn: parsedInput,
-      mode,
-      aiqxPerSol,
-      slippagePct: slippage,
-      reserveSol: poolMetrics.mintAmountSol,
-      reserveAiqx: poolMetrics.mintAmountAiqx,
-      feeRate: poolMetrics.feeRate,
-    });
-  }, [parsedInput, mode, aiqxPerSol, slippage, poolMetrics.mintAmountSol, poolMetrics.mintAmountAiqx, poolMetrics.feeRate]);
+  // Only show a quote that matches what is currently typed
+  const quote =
+    liveQuote && `${liveQuote.side}:${liveQuote.inputAmount}:${slippageBps}` === quoteKey ? liveQuote : null;
+  const isBusy = stage !== 'idle';
+
+  useEffect(() => {
+    if (rawInput === '0') {
+      setQuoteError(null);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      fetchSwapQuote(mode, rawInput, slippageBps, controller.signal)
+        .then((next) => {
+          setLiveQuote(next);
+          setQuoteError(null);
+        })
+        .catch((err) => {
+          if (controller.signal.aborted) return;
+          setLiveQuote(null);
+          setQuoteError(err?.message || 'Unable to get a price right now.');
+        });
+    }, 350);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [mode, rawInput, slippageBps, quoteTick]);
+
+  // Keep the price live while the trade page is on screen
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (!document.hidden && rootRef.current?.offsetParent && !busyRef.current) {
+        setQuoteTick((t) => t + 1);
+      }
+    }, 10_000);
+    return () => clearInterval(interval);
+  }, []);
 
   const inputUsdValue = useMemo(() => {
     if (!poolMetrics.loaded || parsedInput <= 0) return 0;
@@ -67,11 +113,11 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
   }, [poolMetrics.loaded, parsedInput, mode, poolMetrics.solPriceUsd, poolMetrics.baseTokenPriceUsd]);
 
   const outputUsdValue = useMemo(() => {
-    if (!poolMetrics.loaded || quote.amountOut <= 0) return 0;
+    if (!poolMetrics.loaded || !quote) return 0;
     return mode === 'buy'
       ? quote.amountOut * poolMetrics.baseTokenPriceUsd
       : quote.amountOut * poolMetrics.solPriceUsd;
-  }, [poolMetrics.loaded, quote.amountOut, mode, poolMetrics.baseTokenPriceUsd, poolMetrics.solPriceUsd]);
+  }, [poolMetrics.loaded, quote, mode, poolMetrics.baseTokenPriceUsd, poolMetrics.solPriceUsd]);
 
   const handleAmountChange = (raw: string) => {
     setSwapError(null);
@@ -84,23 +130,17 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
     setSwapError(null);
     if (mode === 'buy') {
       const maxAvailable = Math.max(0, solBalance - 0.008);
-      const target = (maxAvailable * pct) / 100;
-      setInputAmount(target > 0 ? target.toFixed(4) : '0');
+      setInputAmount(floorTo((maxAvailable * pct) / 100, 6));
     } else {
-      const target = (aiqxBalance * pct) / 100;
-      setInputAmount(target > 0 ? target.toFixed(2) : '0');
+      setInputAmount(floorTo((aiqxBalance * pct) / 100, AIQX_DECIMALS));
     }
   };
 
   const handleSwitchMode = () => {
     setSwapError(null);
     setMode((prev) => (prev === 'buy' ? 'sell' : 'buy'));
-    if (quote.amountOut > 0) {
-      setInputAmount(
-        mode === 'buy'
-          ? Math.floor(quote.amountOut).toString()
-          : quote.amountOut.toFixed(4)
-      );
+    if (quote) {
+      setInputAmount(floorTo(quote.amountOut, mode === 'buy' ? 0 : 6));
     }
   };
 
@@ -113,80 +153,89 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
   };
 
 
-  const raydiumUrl = useMemo(() => {
-    return mode === 'buy'
-      ? `https://raydium.io/swap/?inputMint=sol&outputMint=${OFFICIAL_AIQX_MINT}`
-      : `https://raydium.io/swap/?inputMint=${OFFICIAL_AIQX_MINT}&outputMint=sol`;
-  }, [mode]);
+  const impact = quote?.priceImpactPct ?? 0;
+  const needsImpactConfirm = impact >= 10 && impactAccepted !== quoteKey;
 
-  const handleExecuteSwap = () => {
+  const handleExecuteSwap = useCallback(async () => {
     setSwapError(null);
-    if (!connected) {
+    if (!connected || !publicKey) {
       setVisible(true);
       return;
     }
-
-    if (!hasRealRate) {
-      setSwapError('Waiting for live Raydium pool rate.');
-      showWarning('Waiting for live pool rate. Please try again in a moment.', {
-        title: 'Rate Unavailable',
-      });
+    if (busyRef.current) return;
+    if (!quote) {
+      showWarning('Enter an amount and wait for the live price.', { title: 'Price Unavailable' });
       return;
     }
 
-    if (parsedInput <= 0) {
-      setSwapError('Enter an amount to swap.');
-      showWarning('Enter a valid amount greater than zero.', { title: 'Invalid Amount' });
+    const insufficient =
+      mode === 'buy'
+        ? parsedInput > solBalance && `Insufficient SOL balance (${solBalance.toFixed(4)} SOL available).`
+        : parsedInput > aiqxBalance && `Insufficient AIQX balance (${aiqxBalance.toFixed(2)} AIQX available).`;
+    if (insufficient) {
+      setSwapError(insufficient);
+      showError(insufficient, { title: 'Insufficient Balance' });
       return;
     }
 
-    if (mode === 'buy' && parsedInput > solBalance) {
-      const msg = `Insufficient SOL balance (${solBalance.toFixed(4)} SOL available).`;
-      setSwapError(msg);
-      showError(msg, { title: 'Insufficient Balance' });
+    if (needsImpactConfirm) {
+      setImpactAccepted(quoteKey);
+      setSwapError(
+        `This trade moves the price by ${impact.toFixed(1)}% because the pool is small. Press again to trade anyway, or enter a smaller amount.`
+      );
       return;
     }
 
-    if (mode === 'sell' && parsedInput > aiqxBalance) {
-      const msg = `Insufficient AIQX balance (${aiqxBalance.toFixed(2)} AIQX available).`;
-      setSwapError(msg);
-      showError(msg, { title: 'Insufficient Balance' });
-      return;
-    }
+    busyRef.current = true;
+    setLastTrade(null);
+    let sent: string | null = null;
+    try {
+      setStage('preparing');
+      const transactions = await buildSwapTransactions(quote, publicKey);
+      for (const tx of transactions) {
+        const { blockhash } = await connection.getLatestBlockhash('confirmed');
+        tx.message.recentBlockhash = blockhash;
+        await assertSimulates(connection, tx);
 
-    setIsRouting(true);
-    setTimeout(() => {
-      setIsRouting(false);
-      try {
-        const opened = window.open(raydiumUrl, '_blank', 'noopener,noreferrer');
-        if (!opened) {
-          showWarning('Popup was blocked by your browser. Allow popups to continue to the swap.', {
-            title: 'Redirect Blocked',
-          });
-        }
-      } catch (e) {
-        console.warn('Could not open swap link:', e);
-        showError(e, {
-          title: 'Redirect Failed',
-          fallback: 'Could not open the external swap page.',
+        setStage('signing');
+        sent = await sendTransaction(tx, connection, {
+          preflightCommitment: 'confirmed',
         });
+
+        setStage('confirming');
+        setLastTrade({ signature: sent, status: 'Submitted' });
+        const result = await waitForSignature(connection, sent);
+        if (result === 'failed') {
+          setLastTrade({ signature: sent, status: 'Failed' });
+          throw new Error('The transaction failed on-chain. No tokens were swapped.');
+        }
+        if (result === 'unknown') {
+          setLastTrade({ signature: sent, status: 'Unconfirmed' });
+          setSwapError('Not confirmed yet. Check the transaction before trading again.');
+          return;
+        }
       }
-    }, 300);
-  };
+      if (sent) setLastTrade({ signature: sent, status: 'Confirmed' });
+      setInputAmount('');
+      showSuccess(mode === 'buy' ? 'AIQX bought.' : 'AIQX sold.', { title: 'Trade Confirmed' });
+    } catch (err: any) {
+      console.warn('[Swap] Trade failed:', err);
+      const rejected = /reject|declin|cancel/i.test(err?.message || '');
+      const message = rejected ? 'You cancelled the request in your wallet.' : err?.message || 'Trade failed.';
+      setSwapError(message);
+      if (!rejected) showError(message, { title: 'Trade Failed' });
+    } finally {
+      busyRef.current = false;
+      setStage('idle');
+      setImpactAccepted(null);
+      setQuoteTick((t) => t + 1);
+      if (sent) onRefreshBalances?.();
+    }
+  }, [connected, publicKey, quote, mode, parsedInput, solBalance, aiqxBalance, needsImpactConfirm, quoteKey, impact, connection, sendTransaction, setVisible, showWarning, showError, showSuccess, onRefreshBalances]);
 
-  const impactLabel =
-    quote.estimatedPriceImpactPct >= 5
-      ? 'High'
-      : quote.estimatedPriceImpactPct >= 2
-      ? 'Moderate'
-      : 'Low';
-
+  const impactLabel = impact >= 5 ? 'High' : impact >= 2 ? 'Moderate' : 'Low';
   const impactColor =
-    quote.estimatedPriceImpactPct >= 5
-      ? 'text-rose-400'
-      : quote.estimatedPriceImpactPct >= 2
-      ? 'text-amber-400'
-      : 'text-emerald-400';
+    impact >= 5 ? 'text-rose-400' : impact >= 2 ? 'text-amber-400' : 'text-emerald-400';
 
   const displayedRate = !hasRealRate
     ? '—'
@@ -199,11 +248,11 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
   const receiveBalanceText =
     mode === 'buy' ? `${aiqxBalance.toLocaleString(undefined, { maximumFractionDigits: 2 })} AIQX` : `${solBalance.toFixed(4)} SOL`;
 
-  const feePercentLabel =
-    poolMetrics.feeRate !== null ? `${(poolMetrics.feeRate * 100).toFixed(2)}%` : null;
+  const feePercentLabel = quote ? `${quote.feeRatePct.toFixed(2)}%` : null;
+  const shownError = swapError || quoteError;
 
   return (
-    <div className="relative h-full min-h-[500px] lg:min-h-0 rounded-xl bg-[#11161E] border border-[#1E2533] p-5 flex flex-col justify-between gap-4">
+    <div ref={rootRef} className="relative h-full min-h-[500px] lg:min-h-0 rounded-xl bg-[#11161E] border border-[#1E2533] p-5 flex flex-col justify-between gap-4">
       <div className="space-y-4">
         {/* Header: Segmented Buy/Sell & Utilities */}
         <div className="relative flex items-center justify-between gap-3">
@@ -388,7 +437,7 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
 
             <div className="flex items-center justify-between gap-3">
               <div className="text-2xl font-mono tabular-nums font-semibold text-[#E6EDF3] truncate">
-                {!hasRealRate
+                {!quote
                   ? '—'
                   : mode === 'buy'
                   ? quote.amountOut.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -415,7 +464,7 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
             </div>
 
             <div className="text-[11px] font-mono tabular-nums text-[#6E7681]">
-              {hasRealRate ? `≈ $${outputUsdValue.toFixed(2)}` : '—'}
+              {quote && hasRealRate ? `≈ $${outputUsdValue.toFixed(2)}` : '—'}
             </div>
           </div>
         </div>
@@ -439,7 +488,7 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
           <div className="py-2 flex items-center justify-between gap-2">
             <dt className="text-[#8B949E]">Min received</dt>
             <dd className="font-mono tabular-nums text-[#E6EDF3]">
-              {!hasRealRate
+              {!quote
                 ? '—'
                 : mode === 'buy'
                 ? `${quote.minReceived.toLocaleString(undefined, { maximumFractionDigits: 2 })} AIQX`
@@ -448,26 +497,40 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
           </div>
           <div className="py-2 flex items-center justify-between gap-2">
             <dt className="text-[#8B949E]">Price impact</dt>
-            <dd className={`font-mono tabular-nums font-medium ${hasRealRate ? impactColor : 'text-[#8B949E]'}`}>
-              {!hasRealRate ? '—' : `${quote.estimatedPriceImpactPct}% · ${impactLabel}`}
+            <dd className={`font-mono tabular-nums font-medium ${quote ? impactColor : 'text-[#8B949E]'}`}>
+              {!quote ? '—' : `${impact.toFixed(2)}% · ${impactLabel}`}
             </dd>
           </div>
-          {feePercentLabel && (
+          {quote && feePercentLabel && (
             <div className="py-2 flex items-center justify-between gap-2">
               <dt className="text-[#8B949E]">Pool fee ({feePercentLabel})</dt>
               <dd className="font-mono tabular-nums text-[#E6EDF3]">
                 {mode === 'buy'
-                  ? `${quote.feePaid.toFixed(5)} SOL`
-                  : `${quote.feePaid.toLocaleString(undefined, { maximumFractionDigits: 2 })} AIQX`}
+                  ? `${quote.feeAmount.toFixed(5)} SOL`
+                  : `${quote.feeAmount.toLocaleString(undefined, { maximumFractionDigits: 2 })} AIQX`}
               </dd>
             </div>
           )}
         </dl>
+
+        {lastTrade && (
+          <a
+            href={getExplorerUrl(lastTrade.signature, 'tx')}
+            target="_blank"
+            rel="noreferrer"
+            className="flex items-center justify-between gap-2 text-xs text-[#8B949E] hover:text-[#F5A623] transition-colors"
+          >
+            <span>Last trade: {lastTrade.status}</span>
+            <span className="inline-flex items-center gap-1 font-mono">
+              Receipt <ExternalLink className="w-3 h-3" />
+            </span>
+          </a>
+        )}
       </div>
 
       {/* Action Footer (error overlays above button so height never shifts) */}
       <div className="relative pt-1">
-        {swapError && (
+        {shownError && (
           <div
             role="alert"
             className="aiqx-popup-in absolute left-0 right-0 bottom-full mb-2.5 z-20 overflow-hidden flex items-center gap-3 p-3 rounded-2xl bg-[#0F131A]/95 backdrop-blur-2xl border border-rose-500/25 shadow-[0_20px_48px_rgba(0,0,0,0.7),inset_0_1px_0_rgba(255,255,255,0.05)]"
@@ -476,28 +539,33 @@ export const RealSwapTerminal: FC<RealSwapTerminalProps> = ({
             <span className="w-8 h-8 rounded-xl bg-rose-500/12 border border-rose-500/25 flex items-center justify-center shrink-0">
               <AlertCircle className="w-4 h-4 text-rose-400" />
             </span>
-            <span className="flex-1 text-xs text-[#E6EDF3] leading-relaxed">{swapError}</span>
+            <span className="flex-1 text-xs text-[#E6EDF3] leading-relaxed">{shownError}</span>
           </div>
         )}
 
         <button
           type="button"
           onClick={handleExecuteSwap}
-          disabled={isRouting || (connected && (!hasRealRate || parsedInput <= 0))}
+          disabled={isBusy || (connected && !quote)}
           className="w-full h-12 px-4 rounded-xl bg-[#F5A623] hover:bg-[#e59917] disabled:opacity-50 disabled:cursor-not-allowed text-[#0B0E11] font-semibold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
         >
-          {isRouting ? (
+          {isBusy ? (
             <>
               <RefreshCw className="w-4 h-4 animate-spin" />
-              <span>Opening Raydium…</span>
+              <span>
+                {stage === 'preparing' ? 'Preparing…' : stage === 'signing' ? 'Approve in wallet…' : 'Confirming…'}
+              </span>
             </>
           ) : !connected ? (
             <span>Connect wallet to swap</span>
           ) : (
-            <>
-              <span>{mode === 'buy' ? 'Swap SOL for AIQX' : 'Swap AIQX for SOL'}</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </>
+            <span>
+              {impactAccepted === quoteKey && impact >= 10
+                ? 'Trade anyway'
+                : mode === 'buy'
+                ? 'Swap SOL for AIQX'
+                : 'Swap AIQX for SOL'}
+            </span>
           )}
         </button>
       </div>

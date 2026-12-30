@@ -44,8 +44,6 @@ export interface PreparedTransaction {
 
 export const OFFICIAL_AIQX_MINT = 'AiqxkvBcvugexLRRxFXBYxT5ekcrSb9noosq3VqBTRFD';
 export { OFFICIAL_TREASURY_WALLET };
-export const RAYDIUM_SWAP_BUY_URL = 'https://raydium.io/swap/?inputMint=sol&outputMint=AiqxkvBcvugexLRRxFXBYxT5ekcrSb9noosq3VqBTRFD';
-export const RAYDIUM_SWAP_SELL_URL = 'https://raydium.io/swap/?inputMint=AiqxkvBcvugexLRRxFXBYxT5ekcrSb9noosq3VqBTRFD&outputMint=sol';
 export const DEXSCREENER_URL = 'https://dexscreener.com/solana/AiqxkvBcvugexLRRxFXBYxT5ekcrSb9noosq3VqBTRFD';
 export const GECKOTERMINAL_URL = 'https://www.geckoterminal.com/solana/tokens/AiqxkvBcvugexLRRxFXBYxT5ekcrSb9noosq3VqBTRFD';
 

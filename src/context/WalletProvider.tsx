@@ -156,7 +156,8 @@ export const WalletProvider: FC<Props> = ({ children, rpcUrl }) => {
       <ConnectionProvider endpoint={endpoint} config={connectionConfig}>
         <SolanaWalletProvider
           wallets={wallets}
-          autoConnect={false}
+          // Required: selecting a wallet in the modal only connects it when this is on
+          autoConnect
           onError={onError}
         >
           <WalletModalProvider>{children}</WalletModalProvider>
