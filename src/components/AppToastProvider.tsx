@@ -198,6 +198,18 @@ export function formatFriendlyError(
     };
   }
 
+  if (
+    lower.includes('signature verification failed') ||
+    lower.includes('missing signature')
+  ) {
+    return {
+      title: 'Wallet Signing Error',
+      message:
+        'Your wallet could not sign this transaction. Reconnect your wallet and try again.',
+      detail: raw,
+    };
+  }
+
   if (lower.includes('simulation failed') || lower.includes('walletsendtransactionerror')) {
     return {
       title: 'Transaction Failed',

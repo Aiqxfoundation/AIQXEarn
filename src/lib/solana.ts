@@ -1,7 +1,9 @@
 import {
   Connection,
   PublicKey,
-  Transaction,
+  TransactionInstruction,
+  TransactionMessage,
+  VersionedTransaction,
   LAMPORTS_PER_SOL,
 } from '@solana/web3.js';
 import {
@@ -37,7 +39,7 @@ export interface AppConfig {
 }
 
 export interface PreparedTransaction {
-  transaction: Transaction;
+  transaction: VersionedTransaction;
   blockhash: string;
   lastValidBlockHeight: number;
 }
@@ -179,7 +181,7 @@ export async function fetchTokenBalance(
 }
 
 function appendSplTransferInstructions(params: {
-  transaction: Transaction;
+  instructions: TransactionInstruction[];
   payerWallet: PublicKey;
   senderAta: PublicKey;
   tokenMint: PublicKey;
@@ -187,7 +189,7 @@ function appendSplTransferInstructions(params: {
   aiqxAmount: number;
   decimals: number;
 }) {
-  const { transaction, payerWallet, senderAta, tokenMint, recipientAddress, aiqxAmount, decimals } = params;
+  const { instructions, payerWallet, senderAta, tokenMint, recipientAddress, aiqxAmount, decimals } = params;
   if (aiqxAmount <= 0) return;
 
   const recipientPubkey = new PublicKey(recipientAddress);
@@ -199,7 +201,7 @@ function appendSplTransferInstructions(params: {
     ASSOCIATED_TOKEN_PROGRAM_ID
   );
 
-  transaction.add(
+  instructions.push(
     createAssociatedTokenAccountIdempotentInstruction(
       payerWallet,
       recipientAta,
@@ -211,7 +213,7 @@ function appendSplTransferInstructions(params: {
   );
 
   const rawAmount = BigInt(Math.round(aiqxAmount * 10 ** decimals));
-  transaction.add(
+  instructions.push(
     createTransferInstruction(
       senderAta,
       recipientAta,
@@ -221,6 +223,19 @@ function appendSplTransferInstructions(params: {
       TOKEN_PROGRAM_ID
     )
   );
+}
+
+function buildVersionedTransaction(
+  payerKey: PublicKey,
+  recentBlockhash: string,
+  instructions: TransactionInstruction[]
+): VersionedTransaction {
+  const messageV0 = new TransactionMessage({
+    payerKey,
+    recentBlockhash,
+    instructions,
+  }).compileToV0Message();
+  return new VersionedTransaction(messageV0);
 }
 
 /**
@@ -318,7 +333,7 @@ export async function prepareAtomicJoiningTransaction(params: {
     treasuryWallet = OFFICIAL_TREASURY_WALLET,
     decimals = 6,
   } = params;
-  const transaction = new Transaction();
+  const instructions: TransactionInstruction[] = [];
   const senderAta = getAssociatedTokenAddressSync(
     tokenMint,
     joiningWallet,
@@ -328,7 +343,7 @@ export async function prepareAtomicJoiningTransaction(params: {
   );
 
   appendSplTransferInstructions({
-    transaction,
+    instructions,
     payerWallet: joiningWallet,
     senderAta,
     tokenMint,
@@ -337,7 +352,7 @@ export async function prepareAtomicJoiningTransaction(params: {
     decimals,
   });
   appendSplTransferInstructions({
-    transaction,
+    instructions,
     payerWallet: joiningWallet,
     senderAta,
     tokenMint,
@@ -346,7 +361,7 @@ export async function prepareAtomicJoiningTransaction(params: {
     decimals,
   });
   appendSplTransferInstructions({
-    transaction,
+    instructions,
     payerWallet: joiningWallet,
     senderAta,
     tokenMint,
@@ -357,7 +372,7 @@ export async function prepareAtomicJoiningTransaction(params: {
 
   if (distribution.slotActivationAmount > 0) {
     appendSplTransferInstructions({
-      transaction,
+      instructions,
       payerWallet: joiningWallet,
       senderAta,
       tokenMint,
@@ -369,16 +384,14 @@ export async function prepareAtomicJoiningTransaction(params: {
 
   const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
   const validBlockHeight = Number(lastValidBlockHeight);
-  transaction.recentBlockhash = blockhash;
-  transaction.lastValidBlockHeight = validBlockHeight;
-  transaction.feePayer = joiningWallet;
+  const transaction = buildVersionedTransaction(joiningWallet, blockhash, instructions);
 
   return { transaction, blockhash, lastValidBlockHeight: validBlockHeight };
 }
 
 export async function createAtomicJoiningTransaction(
   params: Parameters<typeof prepareAtomicJoiningTransaction>[0]
-): Promise<Transaction> {
+): Promise<VersionedTransaction> {
   const prepared = await prepareAtomicJoiningTransaction(params);
   return prepared.transaction;
 }
@@ -395,7 +408,7 @@ export async function prepareAtomicLevelUpgradeTransaction(params: {
   decimals?: number;
 }): Promise<PreparedTransaction> {
   const { connection, payerWallet, tokenMint, distribution, decimals = 6 } = params;
-  const transaction = new Transaction();
+  const instructions: TransactionInstruction[] = [];
   const senderAta = getAssociatedTokenAddressSync(
     tokenMint,
     payerWallet,
@@ -405,7 +418,7 @@ export async function prepareAtomicLevelUpgradeTransaction(params: {
   );
 
   appendSplTransferInstructions({
-    transaction,
+    instructions,
     payerWallet,
     senderAta,
     tokenMint,
@@ -416,7 +429,7 @@ export async function prepareAtomicLevelUpgradeTransaction(params: {
 
   for (const r of distribution.recipients) {
     appendSplTransferInstructions({
-      transaction,
+      instructions,
       payerWallet,
       senderAta,
       tokenMint,
@@ -428,16 +441,14 @@ export async function prepareAtomicLevelUpgradeTransaction(params: {
 
   const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
   const validBlockHeight = Number(lastValidBlockHeight);
-  transaction.recentBlockhash = blockhash;
-  transaction.lastValidBlockHeight = validBlockHeight;
-  transaction.feePayer = payerWallet;
+  const transaction = buildVersionedTransaction(payerWallet, blockhash, instructions);
 
   return { transaction, blockhash, lastValidBlockHeight: validBlockHeight };
 }
 
 export async function createAtomicLevelUpgradeTransaction(
   params: Parameters<typeof prepareAtomicLevelUpgradeTransaction>[0]
-): Promise<Transaction> {
+): Promise<VersionedTransaction> {
   const prepared = await prepareAtomicLevelUpgradeTransaction(params);
   return prepared.transaction;
 }
@@ -454,7 +465,7 @@ export async function prepareAtomicSlotRecycleTransaction(params: {
   decimals?: number;
 }): Promise<PreparedTransaction> {
   const { connection, payerWallet, tokenMint, distribution, decimals = 6 } = params;
-  const transaction = new Transaction();
+  const instructions: TransactionInstruction[] = [];
   const senderAta = getAssociatedTokenAddressSync(
     tokenMint,
     payerWallet,
@@ -464,7 +475,7 @@ export async function prepareAtomicSlotRecycleTransaction(params: {
   );
 
   appendSplTransferInstructions({
-    transaction,
+    instructions,
     payerWallet,
     senderAta,
     tokenMint,
@@ -473,7 +484,7 @@ export async function prepareAtomicSlotRecycleTransaction(params: {
     decimals,
   });
   appendSplTransferInstructions({
-    transaction,
+    instructions,
     payerWallet,
     senderAta,
     tokenMint,
@@ -483,7 +494,7 @@ export async function prepareAtomicSlotRecycleTransaction(params: {
   });
   for (const leader of distribution.downlineLeaders) {
     appendSplTransferInstructions({
-      transaction,
+      instructions,
       payerWallet,
       senderAta,
       tokenMint,
@@ -495,16 +506,14 @@ export async function prepareAtomicSlotRecycleTransaction(params: {
 
   const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
   const validBlockHeight = Number(lastValidBlockHeight);
-  transaction.recentBlockhash = blockhash;
-  transaction.lastValidBlockHeight = validBlockHeight;
-  transaction.feePayer = payerWallet;
+  const transaction = buildVersionedTransaction(payerWallet, blockhash, instructions);
 
   return { transaction, blockhash, lastValidBlockHeight: validBlockHeight };
 }
 
 export async function createAtomicSlotRecycleTransaction(
   params: Parameters<typeof prepareAtomicSlotRecycleTransaction>[0]
-): Promise<Transaction> {
+): Promise<VersionedTransaction> {
   const prepared = await prepareAtomicSlotRecycleTransaction(params);
   return prepared.transaction;
 }

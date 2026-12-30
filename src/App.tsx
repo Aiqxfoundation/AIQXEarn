@@ -540,6 +540,12 @@ function AppContent() {
       showWarning('Connect this member wallet to unlock tiers.', { title: 'Wallet Required' });
       return;
     }
+    if (userData.wallet !== publicKey.toBase58()) {
+      showWarning('Your connected wallet changed. Please wait for your account to refresh and try again.', {
+        title: 'Wallet Account Changed',
+      });
+      return;
+    }
 
     const missingPrereq = getMissingPrerequisiteTier(userData.activeLevels, tierConfig.level);
     if (missingPrereq) {

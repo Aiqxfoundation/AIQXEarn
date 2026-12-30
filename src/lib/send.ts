@@ -1,4 +1,5 @@
 import type { Connection, PublicKey } from '@solana/web3.js';
+import bs58 from 'bs58';
 
 /** AIQX leaving the wallet (sell, join, level payment) or arriving (buy). */
 export type TokenDirection = 'in' | 'out';
@@ -9,8 +10,32 @@ const TIMEOUT_MS = 150_000;
 const WALLET_ERROR_GRACE_MS = 12_000;
 const UNCONFIRMED =
   'Could not confirm the transaction. Check your wallet activity before trying again.';
+const DEFINITE_PRE_SEND_ERROR_RE =
+  /reject|declin|denied|cancel|signature verification failed|missing signature|failed a safety check|walletnotconnected|walletnotready|walletaccount|walletsigntransaction|not enough|insufficient|invalid public key|invalid transaction|transaction too large|encoding overruns/i;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Converts a 64-byte base64 signature (returned by @solana-mobile/wallet-adapter-mobile@2.3.0)
+ * into canonical base58 format expected by Solana RPC, Explorer, and backend verification.
+ */
+export function normalizeTransactionSignature(signature: string): string {
+  const trimmed = String(signature || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.length === 88 && trimmed.endsWith('==') && /^[A-Za-z0-9+/]+={0,2}$/.test(trimmed)) {
+    try {
+      const binary = atob(trimmed);
+      if (binary.length === 64) {
+        const bytes = new Uint8Array(64);
+        for (let i = 0; i < 64; i++) bytes[i] = binary.charCodeAt(i);
+        return bs58.encode(bytes);
+      }
+    } catch {
+      // Leave original string untouched if decoding fails
+    }
+  }
+  return trimmed;
+}
 
 /**
  * Sends through the wallet, but does not depend on the wallet replying. Mobile
@@ -40,7 +65,7 @@ export async function sendAndWatch(params: {
   let failedAt = 0;
   const reply = send().then(
     (signature) => {
-      walletSignature = signature;
+      walletSignature = normalizeTransactionSignature(signature);
     },
     (error) => {
       walletError = error;
@@ -90,8 +115,9 @@ export async function sendAndWatch(params: {
 
   const fromWallet = reply.then(() => {
     if (walletSignature) return walletSignature;
-    const message = (walletError as Error | null)?.message || '';
-    if (/reject|declin|denied|cancel/i.test(message)) throw walletError;
+    const err = walletError as { name?: string; message?: string } | null;
+    const combined = `${err?.name || ''} ${err?.message || ''}`;
+    if (DEFINITE_PRE_SEND_ERROR_RE.test(combined)) throw walletError;
     // Any other wallet error: leave it to the watcher, which may still find the transaction.
     return new Promise<string>(() => {});
   });

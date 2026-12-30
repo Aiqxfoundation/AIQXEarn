@@ -5,6 +5,7 @@ import React, {
   useCallback,
   useState,
   useEffect,
+  useRef,
   createContext,
   useContext,
 } from 'react';
@@ -15,9 +16,33 @@ import {
 import { WalletModalProvider } from '@solana/wallet-adapter-react-ui';
 import { PhantomWalletAdapter } from '@solana/wallet-adapter-phantom';
 import { SolflareWalletAdapter } from '@solana/wallet-adapter-solflare';
-import { WalletError, WalletNotReadyError, WalletConnectionError } from '@solana/wallet-adapter-base';
+import {
+  Adapter,
+  WalletError,
+  WalletNotReadyError,
+  WalletConnectionError,
+} from '@solana/wallet-adapter-base';
 import { getDefaultRpcProxyUrl } from '../lib/solana';
 import '@solana/wallet-adapter-react-ui/styles.css';
+
+const WALLET_STORAGE_KEY = 'walletName';
+const MOBILE_WALLET_ADAPTER_NAME = 'Mobile Wallet Adapter';
+
+function readStoredWalletName(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(WALLET_STORAGE_KEY);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      return typeof parsed === 'string' ? parsed : raw;
+    } catch {
+      return raw.replace(/^"|"$/g, '');
+    }
+  } catch {
+    return null;
+  }
+}
 
 function isLocalNetworkAccessError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
@@ -29,6 +54,13 @@ function isLocalNetworkAccessError(error: unknown): boolean {
     msg.includes('loopback') ||
     code.includes('ERROR_LOOPBACK_ACCESS_BLOCKED')
   );
+}
+
+function isSignatureVerificationError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const err = error as { message?: string; error?: { message?: string } };
+  const msg = `${err.message || ''} ${err.error?.message || ''}`.toLowerCase();
+  return msg.includes('signature verification failed') || msg.includes('missing signature');
 }
 
 interface WalletNoticeContextValue {
@@ -59,6 +91,36 @@ export const WalletProvider: FC<Props> = ({ children, rpcUrl }) => {
   const clearNotice = useCallback(() => setNotice(null), []);
   const showNotice = useCallback((msg: string) => setNotice(msg), []);
 
+  // Track silent background reload reconnect so we avoid noisy transient popups on refresh,
+  // and skip ONLY the initial reload auto-connect for Mobile Wallet Adapter (without breaking
+  // explicit clicks on Mobile Wallet Adapter inside the modal).
+  const isAutoConnectingRef = useRef(false);
+  const autoConnectTimerRef = useRef<number | null>(null);
+  const userInitiatedSelectionRef = useRef(false);
+  const skipInitialMwaReloadRef = useRef(
+    readStoredWalletName() === MOBILE_WALLET_ADAPTER_NAME
+  );
+
+  // Detect explicit user selection inside the wallet modal before wallet-adapter fires autoConnect(adapter)
+  useEffect(() => {
+    const markUserSelection = (event: Event) => {
+      const target = event.target as Element | null;
+      if (target?.closest('.wallet-adapter-modal')) {
+        userInitiatedSelectionRef.current = true;
+        skipInitialMwaReloadRef.current = false;
+      }
+    };
+    window.addEventListener('pointerdown', markUserSelection, true);
+    window.addEventListener('click', markUserSelection, true);
+    return () => {
+      window.removeEventListener('pointerdown', markUserSelection, true);
+      window.removeEventListener('click', markUserSelection, true);
+      if (autoConnectTimerRef.current !== null) {
+        window.clearTimeout(autoConnectTimerRef.current);
+      }
+    };
+  }, []);
+
   // Only real Solana wallet adapters (no fake/burner preview wallets)
   const wallets = useMemo(
     () => [
@@ -77,13 +139,72 @@ export const WalletProvider: FC<Props> = ({ children, rpcUrl }) => {
     []
   );
 
+  const handleAutoConnect = useCallback(async (adapter: Adapter): Promise<boolean> => {
+    // Allow explicit user clicks from the wallet modal to connect any adapter immediately.
+    if (userInitiatedSelectionRef.current) {
+      userInitiatedSelectionRef.current = false;
+      skipInitialMwaReloadRef.current = false;
+      isAutoConnectingRef.current = false;
+      return true;
+    }
+
+    // Mobile Wallet Adapter invokes #connect(true) without returning/catching its promise,
+    // which triggers loopback/LNA browser blocks on silent page reload.
+    if (adapter.name === MOBILE_WALLET_ADAPTER_NAME && skipInitialMwaReloadRef.current) {
+      skipInitialMwaReloadRef.current = false;
+      try {
+        window.localStorage.removeItem(WALLET_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors inside restricted contexts
+      }
+      return false;
+    }
+
+    isAutoConnectingRef.current = true;
+    if (autoConnectTimerRef.current !== null) {
+      window.clearTimeout(autoConnectTimerRef.current);
+    }
+    autoConnectTimerRef.current = window.setTimeout(() => {
+      isAutoConnectingRef.current = false;
+      autoConnectTimerRef.current = null;
+    }, 3500);
+
+    return true;
+  }, []);
+
   const onError = useCallback((error: WalletError, adapter?: any) => {
     const adapterName = adapter?.name || 'Wallet';
     console.warn(`[AIQX Wallet] Handled ${error.name} from ${adapterName}:`, error.message);
 
+    // Suppress noisy transient warnings fired during silent background reconnect on reload
+    if (
+      isAutoConnectingRef.current &&
+      (error.name === 'WalletConnectionError' ||
+        error instanceof WalletConnectionError ||
+        error.name === 'WalletNotReadyError' ||
+        error instanceof WalletNotReadyError ||
+        isLocalNetworkAccessError(error))
+    ) {
+      if (isLocalNetworkAccessError(error)) {
+        try {
+          window.localStorage.removeItem(WALLET_STORAGE_KEY);
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      return;
+    }
+
     if (error.name === 'WalletNotReadyError' || error instanceof WalletNotReadyError) {
       setNotice(
         `${adapterName} extension was not detected. Please install ${adapterName} from their official website to connect.`
+      );
+      return;
+    }
+
+    if (isSignatureVerificationError(error)) {
+      setNotice(
+        'Your wallet could not sign this transaction. Reconnect your wallet (or switch back to the connected account) and try again.'
       );
       return;
     }
@@ -95,7 +216,7 @@ export const WalletProvider: FC<Props> = ({ children, rpcUrl }) => {
     ) {
       if (isLocalNetworkAccessError(error) || (error.message || '').toLowerCase().includes('permission denied')) {
         try {
-          window.localStorage.removeItem('walletName');
+          window.localStorage.removeItem(WALLET_STORAGE_KEY);
         } catch {
           // Ignore storage errors inside restricted contexts
         }
@@ -127,9 +248,20 @@ export const WalletProvider: FC<Props> = ({ children, rpcUrl }) => {
       if (!isWalletConnectErr) return;
 
       event.preventDefault();
+      if (isAutoConnectingRef.current) {
+        if (isLocalNetworkAccessError(reason)) {
+          try {
+            window.localStorage.removeItem(WALLET_STORAGE_KEY);
+          } catch {
+            // Ignore storage errors
+          }
+        }
+        return;
+      }
+
       if (isLocalNetworkAccessError(reason)) {
         try {
-          window.localStorage.removeItem('walletName');
+          window.localStorage.removeItem(WALLET_STORAGE_KEY);
         } catch {
           // Ignore storage errors
         }
@@ -156,8 +288,9 @@ export const WalletProvider: FC<Props> = ({ children, rpcUrl }) => {
       <ConnectionProvider endpoint={endpoint} config={connectionConfig}>
         <SolanaWalletProvider
           wallets={wallets}
-          // Required: selecting a wallet in the modal only connects it when this is on
-          autoConnect
+          localStorageKey={WALLET_STORAGE_KEY}
+          // Keeps Phantom/Solflare/etc. connected across reloads and connects wallets clicked in the modal
+          autoConnect={handleAutoConnect}
           onError={onError}
         >
           <WalletModalProvider>{children}</WalletModalProvider>
