@@ -1,5 +1,6 @@
 import React, { FC, useState, useEffect, useRef } from 'react';
-import { WalletMultiButton } from '@solana/wallet-adapter-react-ui';
+import { useWallet } from '@solana/wallet-adapter-react';
+import { WalletMultiButton, useWalletModal } from '@solana/wallet-adapter-react-ui';
 import {
   Home,
   TrendingUp,
@@ -14,6 +15,8 @@ import {
   RefreshCw,
   ExternalLink,
   FileText,
+  LogOut,
+  Wallet,
 } from 'lucide-react';
 import { AppConfig, formatAddress, getExplorerUrl, isLikelySolanaSignature } from '../lib/solana';
 import { PoolMetrics } from '../lib/marketData';
@@ -181,6 +184,8 @@ export const Header: FC<HeaderProps> = ({
   onRefreshPool,
 }) => {
   const { showError } = useToast();
+  const { publicKey, connected, disconnect } = useWallet();
+  const { setVisible: setWalletModalVisible } = useWalletModal();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [showSearchBar, setShowSearchBar] = useState(false);
   const [showPayouts, setShowPayouts] = useState(false);
@@ -747,9 +752,43 @@ export const Header: FC<HeaderProps> = ({
                         {solBalance.toFixed(3)} SOL
                       </span>
                     </div>
-                    <div className="wallet-btn-custom w-full flex justify-center">
-                      <WalletMultiButton className="!w-full !justify-center !bg-[#F5A623] hover:!bg-[#e59917] !text-[#0B0E11] !font-bold !h-8 !px-3 !rounded-lg !text-xs !border-none cursor-pointer" />
-                    </div>
+                    {connected && publicKey ? (
+                      <>
+                        <div className="flex items-center justify-between text-[11px] text-[#8B949E] px-0.5">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Wallet className="w-3 h-3" />
+                            <span>Wallet</span>
+                          </span>
+                          <span className="font-mono text-white">
+                            {formatAddress(publicKey.toBase58(), 4)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsMenuOpen(false);
+                            disconnect().catch((err) =>
+                              showError(err, { title: 'Disconnect Failed' })
+                            );
+                          }}
+                          className="w-full h-8 inline-flex items-center justify-center gap-2 rounded-lg border border-red-400/30 text-red-300 hover:bg-red-400/10 text-xs font-bold transition-colors cursor-pointer"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          <span>Disconnect wallet</span>
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          setWalletModalVisible(true);
+                        }}
+                        className="w-full h-8 rounded-lg bg-[#F5A623] hover:bg-[#e59917] text-[#0B0E11] font-bold text-xs cursor-pointer"
+                      >
+                        Connect Wallet
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
