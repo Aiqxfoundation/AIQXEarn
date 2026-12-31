@@ -12,8 +12,9 @@ import React, {
 import {
   ConnectionProvider,
   WalletProvider as SolanaWalletProvider,
+  useWallet,
 } from '@solana/wallet-adapter-react';
-import { WalletModalProvider } from '@solana/wallet-adapter-react-ui';
+import { WalletModalProvider, useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { PhantomWalletAdapter } from '@solana/wallet-adapter-phantom';
 import { SolflareWalletAdapter } from '@solana/wallet-adapter-solflare';
 import {
@@ -21,6 +22,7 @@ import {
   WalletError,
   WalletNotReadyError,
   WalletConnectionError,
+  WalletReadyState,
 } from '@solana/wallet-adapter-base';
 import { getDefaultRpcProxyUrl } from '../lib/solana';
 import '@solana/wallet-adapter-react-ui/styles.css';
@@ -76,6 +78,44 @@ const WalletNoticeContext = createContext<WalletNoticeContextValue>({
 });
 
 export const useWalletNotice = () => useContext(WalletNoticeContext);
+
+// Makes every pick in the wallet modal do something. The adapter library ignores a pick of the
+// wallet that is already selected, and stays silent when the picked wallet is not on this device.
+const WalletSelectionGuard: FC = () => {
+  const { wallet, connected, connecting, select } = useWallet();
+  const { visible } = useWalletModal();
+  const { showNotice } = useWalletNotice();
+  const wasVisibleRef = useRef(false);
+  const awaitingPickRef = useRef(false);
+
+  useEffect(() => {
+    const justOpened = visible && !wasVisibleRef.current;
+    wasVisibleRef.current = visible;
+    if (!justOpened) return;
+    awaitingPickRef.current = true;
+    // Forget a selection that never connected, so picking it again retries
+    if (wallet && !connected && !connecting) select(null);
+  }, [visible, wallet, connected, connecting, select]);
+
+  useEffect(() => {
+    if (visible || !wallet || !awaitingPickRef.current) return;
+    awaitingPickRef.current = false;
+    if (wallet.readyState !== WalletReadyState.NotDetected) return;
+
+    const { name, url } = wallet.adapter;
+    select(null);
+    // Android browsers have no extensions: reopen this page inside the Phantom app
+    if (name === 'Phantom' && /android/i.test(navigator.userAgent)) {
+      const page = encodeURIComponent(window.location.href);
+      const ref = encodeURIComponent(window.location.origin);
+      window.location.href = `https://phantom.app/ul/browse/${page}?ref=${ref}`;
+      return;
+    }
+    showNotice(`${name} was not detected on this device. Install it from ${url} and reload this page.`);
+  }, [visible, wallet, select, showNotice]);
+
+  return null;
+};
 
 interface Props {
   children: ReactNode;
@@ -293,7 +333,10 @@ export const WalletProvider: FC<Props> = ({ children, rpcUrl }) => {
           autoConnect={handleAutoConnect}
           onError={onError}
         >
-          <WalletModalProvider>{children}</WalletModalProvider>
+          <WalletModalProvider>
+            <WalletSelectionGuard />
+            {children}
+          </WalletModalProvider>
         </SolanaWalletProvider>
       </ConnectionProvider>
     </WalletNoticeContext.Provider>
